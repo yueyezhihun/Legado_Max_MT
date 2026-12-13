@@ -1662,6 +1662,20 @@ class TextChapterLayout(
         } else {
             null
         }
+        // 段首叠标点压缩（mtsk compressParagraphStartOpening，见 analysis/08 §2.3）：段首第一个
+        // 非空白字符是可压起首标点（「『（《…）时，把整段首行左移 amount —— 语义等于 iOS 的
+        // firstLineHeadIndent -= amount，**不是**压这个标点的字宽。落点只能是"缩进字符的推进量"：
+        // 段首缩进是正文里真实的「　」，让掉最后一个缩进字符的宽度后，首行内容整体左移，
+        // 而断行（layoutWidthsArray）与逐列绘制（measureTextSplit）读的是同一份数组，两处口径一致。
+        // 用返回值而不是自己再读一遍 widthsArray：addCharsToLineFirst 的合成缩进列按
+        // indentCharWidth 常量铺，不吃逐字宽度，必须把这同一笔 amount 传下去一起扣。
+        val paragraphStartIndent = if (refinedTypeset && !isTitle) {
+            PunctuationSqueeze.paragraphStartOpening(
+                text, widthsArray, textPaint, paragraphIndentLength(text, isTitle),
+            )
+        } else {
+            0f
+        }
         // 调整气泡内联宽度
         if (srcList != null && srcList.isNotEmpty()) {
             var imageIndex = 0
@@ -1892,6 +1906,7 @@ class TextChapterLayout(
                         desiredWidth, lineMatchSpacing, widths, srcList, clickList, charStyles, lineStart,
                         lineStartExtra,
                         wrapEndBleed,
+                        paragraphStartIndent,
                     )
                 }
                 layout.lineCount - 1 -> {
@@ -2063,6 +2078,14 @@ class TextChapterLayout(
         startExtra: Float = 0f,
         /** 行末落在气泡段内时预留的角装饰宽度（见调用方 wrapEndBleed） **/
         wrapEndBleed: Float = 0f,
+        /**
+         * 段首叠标点让掉的量（见调用方 paragraphStartIndent）。
+         *
+         * 逐字宽度里已经扣过同一笔（`widthsArray` 里最后一个缩进字符变窄），但这一行的合成缩进列
+         * 是按 [indentCharWidth] 常量铺的、不吃逐字宽度，所以这里必须再扣一次，
+         * 否则「缩进列总宽」和 desiredWidth 里的缩进宽度对不上，行尾会溢出 amount。
+         */
+        startIndentReduce: Float = 0f,
     ) {
         var x = startExtra
         if (!textFullJustify) {
@@ -2076,9 +2099,11 @@ class TextChapterLayout(
         val bodyIndent = paragraphIndent
         val indentExtra = columnIndentExtra
         repeat(bodyIndent.length) { index ->
-            // 段首有"强制"外扩时，最后一个缩进列要多让出外扩量，缩进后的文字随之整体右移
-            val x1 = x + indentCharWidth +
-                if (index == bodyIndent.lastIndex) indentExtra else 0f
+            // 段首有"强制"外扩时，最后一个缩进列要多让出外扩量，缩进后的文字随之整体右移；
+            // 段首叠标点则相反：最后一个缩进列让掉 startIndentReduce，文字整体左移
+            val extra = if (index == bodyIndent.lastIndex) indentExtra - startIndentReduce else 0f
+            // 兜底：让出量再大也别把缩进列撑成负宽（正常情况 amount <= 0.5em < indentCharWidth）
+            val x1 = x + (indentCharWidth + extra).coerceAtLeast(0f)
             textLine.addColumn(
                 TextColumn(
                     charData = ChapterProvider.indentChar,

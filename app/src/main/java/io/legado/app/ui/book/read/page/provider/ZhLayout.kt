@@ -317,6 +317,12 @@ internal object PunctuationSqueeze {
     /** 小于这个量就别压了，压了也看不出来，还平白打乱断行 */
     private const val MIN_APPLY_EM = 0.2f
 
+    /** 段首叠标点：让掉缩进后必须给标点留的最小留白，mtsk 取 0.04em */
+    private const val START_MIN_GAP_EM = 0.04f
+
+    /** 段首叠标点：小于这个量就不处理，mtsk 取 0.1em */
+    private const val START_MIN_APPLY_EM = 0.1f
+
     /**
      * 参与挤压的标点 BMP 查表（收尾 ∪ 起首）。
      *
@@ -408,6 +414,58 @@ internal object PunctuationSqueeze {
         if (advance < PROPORTIONAL_EM * em) return 0f
         paint.getTextBounds(text, index, index + 1, rect)
         return max(0f, rect.left.toFloat())
+    }
+
+    /**
+     * 段首叠标点压缩（对齐 mtsk `compressParagraphStartOpening`，见 `analysis/08-typeset-alignment.md`
+     * §2.3）。
+     *
+     * 段首第一个非空白字符若是可压起首标点（`PunctuationRules.COMPRESSIBLE_OPEN`：`「『（《〈【〔〖［｛`），
+     * 把它左侧的留白让掉：整段首行左移 `amount = min(0.5em, leftBlank(该字) - 0.04em)`，
+     * 要求 `amount > 0.1em`。
+     *
+     * **不压这个标点的字形宽度** —— 只让掉它前面的缩进，等价于 iOS 的
+     * `firstLineHeadIndent -= amount`。Legado 的段首缩进是正文里真实的「　」，所以落成
+     * 「把最后一个缩进字符的推进量减掉 amount」：断行与逐列绘制读的是同一份宽度，首行内容因此
+     * 整体左移 amount，而两端对齐会把行尾照旧拉回正文列右边界。
+     *
+     * 没有缩进的段落（被图片分割出的续段、标题、用户把段首缩进关掉）不处理：没有可让的缩进，
+     * 硬让只会把正文排进页边距里。
+     *
+     * @param widths 逐字符推进量（**会被就地修改**：扣掉最后一个缩进字符的宽度）
+     * @return 本次让掉的量（像素）；不处理时返回 0
+     */
+    fun paragraphStartOpening(
+        text: String,
+        widths: FloatArray,
+        paint: TextPaint,
+        indentLength: Int,
+    ): Float {
+        val em = paint.textSize
+        if (em <= 0f) return 0f
+        // 必须有缩进才有可让的东西（无缩进的续段/标题/用户关掉缩进都不处理）
+        if (indentLength <= 0 || indentLength >= text.length) return 0f
+        // 段首第一个非空白字符（缩进之后还可能跟着空白）
+        var first = indentLength
+        while (first < text.length && isIndentBlank(text[first])) first++
+        if (first >= text.length) return 0f
+        if (!PunctuationRules.isCompressibleOpen(text[first].toString())) return 0f
+        val advance = widths[first]
+        if (advance <= 0f) return 0f
+        val blank = leadingBlank(paint, text, first, advance, em, Rect())
+        val amount = min(MAX_SQUEEZE_EM * em, blank - START_MIN_GAP_EM * em)
+        if (amount <= START_MIN_APPLY_EM * em) return 0f
+        // 缩进字符本身不够宽时放弃，别把推进量减成负数
+        val indentIndex = indentLength - 1
+        if (widths[indentIndex] <= amount) return 0f
+        widths[indentIndex] -= amount
+        return amount
+    }
+
+    /** 段首缩进用的空白（mtsk 同口径：半角空格、表意空格、制表符、不换行空格） */
+    private fun isIndentBlank(char: Char): Boolean {
+        val code = char.code
+        return code == 0x20 || code == 0x3000 || code == 0x09 || code == 0xA0
     }
 
     /** 与 `TextChapterLayout.isZeroWidthChar` 同口径：这些字符不占宽度，找下一簇时要跳过 */
