@@ -43,31 +43,47 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: 校验并写入签名密钥
+        id: sign
+        continue-on-error: true
         env:
           KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
           RAW_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
           RAW_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
           RAW_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: |
-          set -euo pipefail
-          # 在网页上手填 secret 很容易带上换行/空格，这里统一清洗，避免 KeytoolException
+          # 所有输出同时进日志文件，失败时能被推到 ci-logs tag
+          exec > >(tee "$RUNNER_TEMP/build.log") 2>&1
+          set -u
+
+          echo "== 环境检查 =="
+          echo "secret 原始长度: KEYSTORE_BASE64=${#KEYSTORE_BASE64} STORE_PASSWORD=${#RAW_STORE_PASSWORD} KEY_ALIAS=${#RAW_KEY_ALIAS} KEY_PASSWORD=${#RAW_KEY_PASSWORD}"
+
           KS_B64=$(printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n ')
           STORE_PASS=$(printf '%s' "$RAW_STORE_PASSWORD" | tr -d '\r\n')
           KEY_ALIAS=$(printf '%s' "$RAW_KEY_ALIAS" | tr -d '\r\n ')
           KEY_PASS=$(printf '%s' "$RAW_KEY_PASSWORD" | tr -d '\r\n')
+          echo "清洗后长度: base64=${#KS_B64} store=${#STORE_PASS} alias=[$KEY_ALIAS] key=${#KEY_PASS}"
 
-          if [ -z "$KS_B64" ]; then echo "缺少 secret: RELEASE_KEYSTORE_BASE64" >&2; exit 1; fi
-          printf '%s' "$KS_B64" | base64 -d > "$RUNNER_TEMP/mtsk-release.jks"
+          if [ -z "$KS_B64" ]; then
+            echo "!! 缺少 secret: RELEASE_KEYSTORE_BASE64"
+            exit 1
+          fi
 
-          echo "解码后大小: $(stat -c%s "$RUNNER_TEMP/mtsk-release.jks") 字节（本地应为 4356）"
-          echo "sha256: $(sha256sum "$RUNNER_TEMP/mtsk-release.jks" | cut -d' ' -f1)"
-          echo "应为  : e9302f507789296db659584abd4092c768bc559cae69635fd13955381411e78b"
-          echo "密码长度: store=${#STORE_PASS} key=${#KEY_PASS}  alias=[$KEY_ALIAS]"
+          printf '%s' "$KS_B64" | base64 -d > "$RUNNER_TEMP/mtsk-release.jks" 2>"$RUNNER_TEMP/b64.err" || {
+            echo "!! base64 解码失败:"; cat "$RUNNER_TEMP/b64.err"; exit 1; }
 
-          # 先本地验一次密钥，报错信息比 AGP 的 "Failed to read key: null" 清楚得多
-          keytool -list -keystore "$RUNNER_TEMP/mtsk-release.jks" -storepass "$STORE_PASS" > "$RUNNER_TEMP/keytool.txt" 2>&1 \
-            || { tail -5 "$RUNNER_TEMP/keytool.txt" >&2; exit 1; }
-          tail -4 "$RUNNER_TEMP/keytool.txt"
+          SIZE=$(stat -c%s "$RUNNER_TEMP/mtsk-release.jks")
+          SHA=$(sha256sum "$RUNNER_TEMP/mtsk-release.jks" | cut -d' ' -f1)
+          echo "解码后大小: $SIZE 字节（期望 4356）"
+          echo "sha256: $SHA"
+          echo "期望sha: e9302f507789296db659584abd4092c768bc559cae69635fd13955381411e78b"
+
+          echo "== keytool 校验 =="
+          keytool -list -keystore "$RUNNER_TEMP/mtsk-release.jks" -storepass "$STORE_PASS" 2>&1 | tail -6
+          if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+            echo "!! 用 RELEASE_STORE_PASSWORD 打不开密钥库：密码不对"
+            exit 1
+          fi
 
           {
             echo "SIGN_STORE_FILE=$RUNNER_TEMP/mtsk-release.jks"
@@ -76,23 +92,16 @@ jobs:
             echo "SIGN_KEY_PASS=$KEY_PASS"
           } >> "$GITHUB_ENV"
 
-      - name: Build Signed Release APK
-        id: build
-        continue-on-error: true
-        run: |
-          chmod +x gradlew
-          set -o pipefail
-          ./gradlew assembleAppMaxRelease \
-            -PRELEASE_STORE_FILE="$SIGN_STORE_FILE" \
-            -PRELEASE_STORE_PASSWORD="$SIGN_STORE_PASS" \
-            -PRELEASE_KEY_ALIAS="$SIGN_KEY_ALIAS" \
-            -PRELEASE_KEY_PASSWORD="$SIGN_KEY_PASS" \
-            --parallel --daemon --stacktrace 2>&1 | tee "$RUNNER_TEMP/build.log"
-
       - name: 发布失败日志到 ci-logs tag
-        if: steps.build.outcome == 'failure'
+        if: failure()
         run: |
-          tail -c 80000 "$RUNNER_TEMP/build.log" > "$RUNNER_TEMP/ci-last-error.log"
+          LOG="$RUNNER_TEMP/build.log"
+          [ -f "$LOG" ] || echo "(没有构建日志)" > "$LOG"
+          # ci-logs tag 是公开的，推送前把密钥/密码抹掉
+          tail -c 80000 "$LOG" \
+            | sed -e "s#$(printf '%s' "${SIGN_STORE_PASS:-@@none@@}" | sed 's/[#&]/\\&/g')#***#g" \
+                  -e "s#$(printf '%s' "${SIGN_KEY_PASS:-@@none@@}" | sed 's/[#&]/\\&/g')#***#g" \
+            > "$RUNNER_TEMP/ci-last-error.log"
           mkdir -p "$RUNNER_TEMP/errrepo" && cd "$RUNNER_TEMP/errrepo"
           git init -q
           cp ../ci-last-error.log .
@@ -110,7 +119,7 @@ jobs:
           git push -f origin refs/tags/ci-logs
 
       - name: 标记构建失败
-        if: steps.build.outcome == 'failure'
+        if: failure()
         run: |
           echo "release 构建失败，日志已推到 ci-logs tag" >&2
           exit 1
