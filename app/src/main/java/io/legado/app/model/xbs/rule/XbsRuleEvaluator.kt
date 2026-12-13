@@ -62,6 +62,10 @@ class XbsRuleEvaluator(
      * @param section 当前动作段，`@js:` 的 `config` 与 `removeHtmlKeys` 从它取。
      * @param params 现有参数；本方法只会替换其中的 `result`。
      * @param phase 解析阶段，决定是否清洗 HTML（见 [XbsNormalRuleKeys.shouldRemoveHtml]）。
+     * @param key 当前规则键名（`bookName` / `list` / `content` …）。**不是装饰参数**：
+     *   `@path:` 命中后怎么归一完全取决于它 —— `list` 返回节点数组、
+     *   `content` 走「剥标签 + `&amp;` 还原」、属性步取属性值、其余取文本或原文。
+     *   留空表示「按普通字段处理」。
      */
     suspend fun evaluate(
         root: XbsDocument,
@@ -70,6 +74,7 @@ class XbsRuleEvaluator(
         section: XbsSection,
         params: XbsJsParams,
         phase: XbsParsePhase = XbsParsePhase.Parse1,
+        key: String = "",
     ): Any? {
         val commands = XbsRuleDivider.parse(rule)
         if (commands.isEmpty()) return null
@@ -79,7 +84,7 @@ class XbsRuleEvaluator(
             when (command) {
                 is XbsRuleCommand.Path -> {
                     if (isEmptyResult(result)) {
-                        val resolved = resolvePath(root, node, command.expr, result)
+                        val resolved = resolvePath(root, node, command.expr, result, key, section, phase)
                         result = if (isEmptyResult(resolved)) null else resolved
                     }
                 }
@@ -103,16 +108,20 @@ class XbsRuleEvaluator(
     /**
      * 取一个字段的最终文本 —— **M2 正文链路的主入口**。
      *
-     * 三件事，顺序不能换：
+     * 两件事，顺序不能换：
      * 1. 用 `section.rule(key)` 取规则原文（动作段 > 源根；没有就是空串）；
-     * 2. 走 [evaluate] 的指令链；
-     * 3. **按阶段与白名单决定要不要剥 HTML**（[XbsNormalRuleKeys.shouldRemoveHtml]）。
+     * 2. 走 [evaluate] 的指令链，并把 `key` 一路带下去 —— **归一在 path 阶段就完成**。
      *
-     * 第 3 步为什么必须在这里、而不是让调用方自己判：调用方拿到的是「已经算完的字符串」，
+     * 为什么要在这里把 `key` 传下去、而不是让调用方自己判：调用方拿到的是「已经算完的字符串」，
      * 它没有 `section`、也没有 `phase`，一旦让它猜，就会出现「列表页剥了、正文没剥」这种
      * 只在某些源上暴露的差异。
      *
-     * @return 永不为 `null`；规则缺失 / 求值落空 / 命中白名单之外的空结果时是空串。
+     * @return 永不为 `null`；规则缺失 / 求值落空时是空串。
+     *
+     * **本方法不再自己剥 HTML**：归一（`list` 返回节点 / 属性取值 / 正文剥标签 / 其余取
+     * `text()` 或 `raw()`）已经在 [resolvePath] 里按「path 命中就当场归一」完成。
+     * 这里再 strip 一次是双重清洗：第 1 步会把 `&lt;` 还原成 `<`，第二次清洗就会把它当标签删掉，
+     * 正文里那些本该保留的字面量会静默消失。
      */
     suspend fun evaluateField(
         root: XbsDocument,
@@ -124,10 +133,7 @@ class XbsRuleEvaluator(
     ): String {
         val rule = section.rule(key)
         if (rule.isNullOrBlank()) return ""
-        val text = textOf(evaluate(root, node, rule, section, params, phase))
-        if (text.isEmpty()) return ""
-        if (!XbsNormalRuleKeys.shouldRemoveHtml(key, section, phase)) return text
-        return XbsHtmlStripper.strip(text, customTagRegex(section))
+        return textOf(evaluate(root, node, rule, section, params, phase, key))
     }
 
     /**
@@ -166,7 +172,17 @@ class XbsRuleEvaluator(
     ): String? {
         val rule = section.rule(XbsNormalRuleKeys.NEXT_PAGE_URL)
         if (rule.isNullOrBlank()) return null
-        val text = textOf(evaluate(root, node, rule, section, params, XbsParsePhase.Parse1))
+        val text = textOf(
+            evaluate(
+                root = root,
+                node = node,
+                rule = rule,
+                section = section,
+                params = params,
+                phase = XbsParsePhase.Parse1,
+                key = XbsNormalRuleKeys.NEXT_PAGE_URL,
+            )
+        )
         return text.ifBlank { null }
     }
 
@@ -185,11 +201,19 @@ class XbsRuleEvaluator(
      * JSON 文档走斜杠/标准 JSONPath；DOM 文档走 [XbsNode.select]。
      * 判别用 [XbsDocument.isJson] —— **不要**用 `tagName()` 是否为空去猜（见契约注释）。
      */
-    private fun resolvePath(root: XbsDocument, node: XbsNode, expr: String, previous: Any?): Any? {
+    private fun resolvePath(
+        root: XbsDocument,
+        node: XbsNode,
+        expr: String,
+        previous: Any?,
+        key: String,
+        section: XbsSection,
+        phase: XbsParsePhase,
+    ): Any? {
         val path = substituteResult(expr, previous).trim()
-        if (path.isEmpty()) return null
 
         if (root.isJson) {
+            if (path.isEmpty()) return null
             // 两条 JSON 轨都由 T3 的 executor 分派：`$` 开头走标准 JSONPath，
             // 否则在它内部调用 [XbsSlashJsonPath]（1-based + 越界回落首元素）。
             // 本类不自己取 JSON 原文再解析一遍 —— 那等于把 JSON 树序列化→反序列化，
@@ -197,11 +221,66 @@ class XbsRuleEvaluator(
             return selectors.jsonPath(node, path)
         }
 
-        val hits = node.select(path)
-        return when (hits.size) {
-            0 -> null
-            1 -> hits[0]
-            else -> hits
+        // 空 path：元素上下文直通当前节点（iOS `valueForPath` 的 `elements = [element]`）。
+        // 根文档那条分支（取 rootElement）在契约里没有对应能力，见类尾 TODO。
+        val hits: List<XbsNode> = if (path.isEmpty()) listOf(node) else node.select(path)
+        if (hits.isEmpty()) return null
+
+        // `list` 是唯一允许把「元素数组」往下传的键：它是容器定位，不是字段值。
+        if (key == XbsNormalRuleKeys.LIST) return hits
+
+        val isAttribute = path.substringAfterLast('/').startsWith("@")
+        val removeHtml = XbsNormalRuleKeys.shouldRemoveHtml(key, section, phase)
+        val pieces = hits.mapNotNull { hit ->
+            val piece = when {
+                // 属性：取属性值（多命中后面用 \n 连接），空属性直接丢
+                isAttribute -> hit.attribute(path.substringAfterLast('/').removePrefix("@")).orEmpty()
+
+                // 正文：必须先从原始 HTML 剥标签（<br>/<p> 才会变成换行），
+                // 再把 `&amp;` 还原成 `&` —— raw 由序列化产出，不还原会破坏媒体地址的查询参数。
+                key == XbsNormalRuleKeys.CONTENT ->
+                    XbsHtmlStripper.strip(hit.raw(), customTagRegex(section)).replace("&amp;", "&")
+
+                // 其余字段：text() 已是纯文本，**这里不再 strip**，否则会把字面量 `<` 改坏
+                removeHtml -> hit.text()
+
+                else -> hit.raw()
+            }
+            piece.ifEmpty { null }
+        }
+        if (pieces.isEmpty()) return null
+        return pieces.joinToString("\n")
+    }
+
+    /**
+     * 取 `list` 键命中的元素数组（**唯一返回节点而不是文本的入口**）。
+     *
+     * 为什么要单独开一个方法而不是让调用方自己从 [evaluate] 里强转：`list` 是容器定位，
+     * 语义上就是「给我节点，我不关心文本」；而其余所有键在离开 path 阶段前**已经归一成字符串**
+     * （iOS `valueForPath` 就这么做）。露出一个 `List<XbsNode>` 返回类型，
+     * 调用方就不可能再把节点误塞进 `@js` 的第三参。
+     */
+    suspend fun evaluateNodes(
+        root: XbsDocument,
+        node: XbsNode,
+        rule: String,
+        section: XbsSection,
+        params: XbsJsParams,
+    ): List<XbsNode> {
+        val value = evaluate(
+            root = root,
+            node = node,
+            rule = rule,
+            section = section,
+            params = params,
+            phase = XbsParsePhase.Parse1,
+            key = XbsNormalRuleKeys.LIST,
+        )
+        return when (value) {
+            null -> emptyList()
+            is XbsNode -> listOf(value)
+            is List<*> -> value.filterIsInstance<XbsNode>()
+            else -> emptyList()
         }
     }
 

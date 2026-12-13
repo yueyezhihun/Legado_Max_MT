@@ -50,4 +50,23 @@ interface XbsHostEnv {
     fun kvGet(sourceKey: String, key: String): String?
 
     fun kvSet(sourceKey: String, key: String, value: String?)
+
+    /**
+     * 某 URL 下的一条 Cookie 值（`nativeTool.cookieByKey`）。
+     *
+     * 返回**值本身**：不带 `Cookie:` 前缀、不做 percent-encoding、按 UTF-8 原样。
+     * 香色源常把 `_csrf` 一类的值直接拼进 URL/body，包装成什么形状由脚本决定，
+     * 宿主替它编码过一次就再也还原不回来。该 URL 下没有这个键 → `null`，
+     * **不是空串**：脚本写 `if (v)` 判存在，空串会被当成「有值但为空」。
+     *
+     * 默认实现返回 `null`，让测试假实现不必为一个用不到的能力补方法。
+     */
+    fun cookieValue(url: String, name: String): String? = null
+
+    /**
+     * 某 URL 下的全部 Cookie（`nativeTool.cookiesByUrl`）。
+     *
+     * 没有 Cookie → **空 map**（脚本普遍写 `Object.keys(cookiesByUrl(u))`，null 会直接抛）。
+     */
+    fun cookieMap(url: String): Map<String, String> = emptyMap()
 }

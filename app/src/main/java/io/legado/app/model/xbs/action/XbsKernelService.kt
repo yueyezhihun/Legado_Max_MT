@@ -11,6 +11,7 @@ import io.legado.app.model.xbs.contract.XbsDocument
 import io.legado.app.model.xbs.contract.XbsJsParams
 import io.legado.app.model.xbs.contract.XbsKernelExecuting
 import io.legado.app.model.xbs.contract.XbsNode
+import io.legado.app.model.xbs.contract.XbsParsePhase
 import io.legado.app.model.xbs.contract.XbsRequestInfoEvaluator
 import io.legado.app.model.xbs.contract.XbsResponseFormat
 import io.legado.app.model.xbs.contract.XbsRunReport
@@ -23,7 +24,6 @@ import io.legado.app.model.xbs.net.XbsResponseProcessor
 import io.legado.app.model.xbs.rule.XbsJsFallbackRequiredException
 import io.legado.app.model.xbs.rule.XbsNormalRuleKeys
 import io.legado.app.model.xbs.rule.XbsRuleEvaluator
-import io.legado.app.model.xbs.rule.XbsSlashJsonPath
 
 /**
  * XBS 执行内核的唯一实现（[XbsKernelExecuting]）。
@@ -210,7 +210,9 @@ class XbsKernelService(
                 break
             }
             if (page == 1) {
-                val parsedTitle = textOf(rules.evaluate(doc, doc, section.rule("title").orEmpty(), section, params))
+                val parsedTitle = rules.evaluateField(
+                    doc, doc, "title", section, params, XbsParsePhase.Parse1,
+                )
                 if (parsedTitle.isNotEmpty()) firstTitle = parsedTitle
             }
             // 正文走 evaluateContent 而不是 evaluate：剥不剥 HTML 必须由规则层按
@@ -281,8 +283,9 @@ class XbsKernelService(
     ): List<XbsBookDict> {
         val listRule = section.rule(XbsNormalRuleKeys.LIST).orEmpty()
         if (listRule.isEmpty()) throw XbsActionException("$stage: 源没有配置 ${XbsNormalRuleKeys.LIST} 规则")
-        val hits = rules.evaluate(doc, doc, listRule, section, params)
-        val nodes = asNodes(hits)
+        // 节点**只能**从 evaluateNodes 出来：路径求值在离开 path 阶段前就把命中归一成字符串
+        // （iOS `valueForPath` 语义），普通 evaluate 再也不会吐节点。
+        val nodes = rules.evaluateNodes(doc, doc, listRule, section, params)
         report.step("$stage:items=${nodes.size}")
         if (nodes.isEmpty()) return emptyList()
         return nodes.map { node -> parseFields(doc, node, section, params) }
@@ -303,30 +306,16 @@ class XbsKernelService(
     ): XbsBookDict {
         val out = LinkedHashMap<String, String>()
         for (key in XbsNormalRuleKeys.ALL) {
-            val rule = section.rule(key) ?: continue
-            val value = rules.evaluate(doc, node, rule, section, params)
-            val text = textOf(value)
+            if (section.rule(key) == null) continue
+            // 统一走 evaluateField：剥不剥 HTML、按哪个阶段取 raw/text，全部由规则层判，
+            // 内核自己拼 evaluate + textOf 会绕过 removeHtmlKeys 白名单。
+            val text = rules.evaluateField(doc, node, key, section, params, XbsParsePhase.Parse2)
             if (text.isNotEmpty() || key == "bookName") out[key] = text
         }
         return out
     }
 
     // ── 内部：小工具 ────────────────────────────────────────────────────
-
-    private fun asNodes(value: Any?): List<XbsNode> = when (value) {
-        null -> emptyList()
-        is XbsNode -> listOf(value)
-        is List<*> -> value.filterIsInstance<XbsNode>()
-        else -> emptyList()
-    }
-
-    /** 求值结果 → 文本。列表用换行连接（香色的多值文本就是这个形状）。 */
-    private fun textOf(value: Any?): String = when (value) {
-        null -> ""
-        is XbsNode -> value.text()
-        is List<*> -> value.mapNotNull { textOf(it).takeIf(String::isNotEmpty) }.joinToString("\n")
-        else -> XbsSlashJsonPath.asText(value).trim()
-    }
 
     private fun queryInfoOf(url: String): String = JsonObject().apply {
         addProperty("url", url)

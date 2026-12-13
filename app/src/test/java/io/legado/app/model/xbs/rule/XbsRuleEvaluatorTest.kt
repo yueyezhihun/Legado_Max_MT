@@ -39,7 +39,9 @@ class XbsRuleEvaluatorTest {
         }
         val result = evaluator().evaluate(doc, doc, "//missing||//present", section(), params())
 
-        assertSame(hit, result)
+        // path 命中在离开 path 阶段前就已归一成字符串（iOS `valueForPath`），
+        // 往下传的是「hit 的值」而不是 hit 这个节点
+        assertEquals("hit", result)
         assertEquals(listOf("//missing", "//present"), calls)
     }
 
@@ -53,7 +55,7 @@ class XbsRuleEvaluatorTest {
         }
         val result = evaluator().evaluate(doc, doc, "//first||//second", section(), params())
 
-        assertSame(hit, result)
+        assertEquals("hit", result)
         assertEquals(listOf("//first"), calls)
     }
 
@@ -113,7 +115,9 @@ class XbsRuleEvaluatorTest {
         val doc = FakeDocument { listOf(hit) }
         evaluator(js).evaluate(doc, doc, "//v||@js:return 1", section(), params())
 
-        assertSame(hit, js.lastParams?.result)
+        // 后置 @js 的第三参必须是**值**：给节点的话 JS 物化层会直接拒收
+        assertEquals("hit", js.lastParams?.result)
+        assertTrue(js.lastParams?.result !is XbsNode)
     }
 
     @Test

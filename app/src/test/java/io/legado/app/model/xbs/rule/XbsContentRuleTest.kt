@@ -14,124 +14,239 @@ import io.legado.app.model.xbs.contract.XbsSelectorExecutor
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * M2 正文链路：`evaluateField` 的阶段判定、白名单、以及「下一页」取值。
+ * `@path:` 命中后的**归一语义**（照 iOS `XBSRuleEvaluator.swift:183-198` 的 `valueForPath`）。
  *
- * 这三处错了都不会抛异常 —— 阶段判错就是正文带满屏标签（或反过来被提前剥光、`@js` 抠不到数据），
- * 白名单判错就是书名/简介里的 `<b>` 原样进库，所以逐条钉住。
+ * 这是 P2 端到端的生死线：95txt 每个字段都是 `//path||@js:`，如果 path 阶段把 `XbsNode`
+ * 直接往下传，`@js` 的第三参就是节点对象，JS 物化层会直接拒收 —— 一条源都跑不出来。
+ *
+ * 归一规则（逐条对位 iOS）：
+ * - `list` → 原样返回元素数组（唯一不归一成字符串的键）；
+ * - 路径最后一段以 `@` 开头 → 取该属性，多命中用 `\n` 连接，空属性丢弃；
+ * - `content` → `strip(raw)` 再去 `&amp;`，`<br>`/`<p>` 才会变换行；
+ * - 其余 → `shouldRemoveHtml` 为真取 `text()`，否则取 `raw()`；**不再 strip**。
  */
 class XbsContentRuleTest {
 
+    // ── 归一语义 ─────────────────────────────────────────────────────────
+
     @Test
-    fun `parse1 keeps html so that js can still read attributes`() = runBlocking {
-        val doc = documentOf("""<p>甲</p><b>乙</b>""")
+    fun `js third argument is a string not a node`() = runBlocking {
+        // 95txt 的形状：//dl/dt/a/text()||@js:... —— 这里若给的是节点，整条源全废
+        val root = FakeNode(
+            rawText = "",
+            hits = mapOf("//v" to listOf(FakeNode(rawText = "书名"))),
+        )
+        val js = RecordingJs()
+
+        evaluator(js).evaluateField(
+            root = root,
+            node = root,
+            key = "bookName",
+            section = section(rules = mapOf("bookName" to "//v||@js:return result;")),
+            params = params(),
+            phase = XbsParsePhase.Parse1,
+        )
+
+        assertEquals("书名", js.lastParams?.result)
+        assertTrue(js.lastParams?.result !is XbsNode)
+    }
+
+    @Test
+    fun `attribute path takes attributes and joins multiple hits with newline`() = runBlocking {
+        val root = FakeNode(
+            rawText = "",
+            hits = mapOf(
+                "//@href" to listOf(
+                    FakeNode(rawText = "a", attrs = mapOf("href" to "a")),
+                    FakeNode(rawText = "b", attrs = mapOf("href" to "b")),
+                    // 没有 href 的命中必须被丢掉，不能变成空串占位
+                    FakeNode(rawText = "c", attrs = emptyMap()),
+                ),
+            ),
+        )
+        val section = section(rules = mapOf("url" to "//@href"))
+
+        assertEquals(
+            "a\nb",
+            evaluator().evaluateField(root, root, "url", section, params(), XbsParsePhase.Parse1),
+        )
+    }
+
+    @Test
+    fun `list key still returns element nodes`() = runBlocking {
+        val first = FakeNode(rawText = "一")
+        val second = FakeNode(rawText = "二")
+        val root = FakeNode(rawText = "", hits = mapOf("//item" to listOf(first, second)))
+
+        val items = evaluator().evaluateNodes(
+            root, root, "//item", section(rules = mapOf("list" to "//item")), params(),
+        )
+        assertEquals(listOf<XbsNode>(first, second), items)
+    }
+
+    // ── 阶段与白名单 ──────────────────────────────────────────────────────
+
+    @Test
+    fun `parse1 keeps raw html so that js can still read attributes`() = runBlocking {
+        val root = richChild()
         val section = section(rules = mapOf("desc" to "//v"))
 
         assertEquals(
             """<p>甲</p><b>乙</b>""",
-            evaluator().evaluateField(doc, doc, "desc", section, params(), XbsParsePhase.Parse1),
+            evaluator().evaluateField(root, root, "desc", section, params(), XbsParsePhase.Parse1),
         )
     }
 
     @Test
-    fun `parse2 strips html for ordinary keys`() = runBlocking {
-        val doc = documentOf("""<p>甲</p><b>乙</b>""")
+    fun `parse2 takes plain text for ordinary keys`() = runBlocking {
+        val root = richChild()
         val section = section(rules = mapOf("desc" to "//v"))
 
         assertEquals(
-            "\n甲乙",
-            evaluator().evaluateField(doc, doc, "desc", section, params(), XbsParsePhase.Parse2),
+            "甲乙",
+            evaluator().evaluateField(root, root, "desc", section, params(), XbsParsePhase.Parse2),
         )
     }
 
     @Test
-    fun `parse2 keeps html for keys listed in remove html keys`() = runBlocking {
+    fun `parse2 keeps raw html for keys listed in remove html keys`() = runBlocking {
         // moreKeys.removeHtmlKeys 是「保留 HTML」的白名单（名字起反了）
-        val doc = documentOf("<b>乙</b>")
+        val root = richChild()
         val section = section(
             rules = mapOf("desc" to "//v"),
             removeHtmlKeys = setOf("desc"),
         )
 
         assertEquals(
-            "<b>乙</b>",
-            evaluator().evaluateField(doc, doc, "desc", section, params(), XbsParsePhase.Parse2),
+            """<p>甲</p><b>乙</b>""",
+            evaluator().evaluateField(root, root, "desc", section, params(), XbsParsePhase.Parse2),
         )
     }
 
     @Test
-    fun `content is stripped regardless of the whitelist`() = runBlocking {
-        // 正文永远要清洗，白名单保护的是「字段里保留富文本」，不是正文
-        val doc = documentOf("<p>正文</p>")
+    fun `content strips tags regardless of the whitelist`() = runBlocking {
+        // 正文永远要清洗；白名单保护的是「字段里保留富文本」，不是正文
+        val root = FakeNode(
+            rawText = "",
+            hits = mapOf("//v" to listOf(FakeNode(rawText = "<p>正文</p>", plainText = "正文"))),
+        )
         val section = section(
             rules = mapOf("content" to "//v"),
             removeHtmlKeys = setOf("content"),
         )
 
-        assertEquals("\n正文", evaluator().evaluateContent(doc, doc, section, params()))
+        assertEquals("\n正文", evaluator().evaluateContent(root, root, section, params()))
+    }
+
+    @Test
+    fun `content restores ampersand entity`() = runBlocking {
+        // raw 是序列化产物，`&` 一律写成 `&amp;`；不还原会破坏媒体地址的查询参数
+        val root = FakeNode(
+            rawText = "",
+            hits = mapOf("//v" to listOf(FakeNode(rawText = "<p>a&amp;b</p>", plainText = "a&b"))),
+        )
+        val section = section(rules = mapOf("content" to "//v"))
+
+        assertEquals("\na&b", evaluator().evaluateContent(root, root, section, params()))
     }
 
     @Test
     fun `custom remove html regex is read from the source root`() = runBlocking {
-        // `<br>` 在第 2 步就变成换行了，自定义正则管不到它；用空白实体区分默认与自定义
-        val doc = documentOf("甲&nbsp;乙")
-        val section = section(
+        val root = FakeNode(
+            rawText = "",
+            hits = mapOf("//v" to listOf(FakeNode(rawText = "甲&nbsp;乙"))),
+        )
+        val custom = section(
             rules = mapOf("content" to "//v"),
             rootRules = mapOf("removeHtmlRegex" to "<zzz>"),
         )
-
-        assertEquals("甲&nbsp;乙", evaluator().evaluateContent(doc, doc, section, params()))
+        assertEquals("甲&nbsp;乙", evaluator().evaluateContent(root, root, custom, params()))
         assertEquals(
             "甲乙",
-            evaluator().evaluateContent(doc, doc, section(rules = mapOf("content" to "//v")), params()),
+            evaluator().evaluateContent(
+                root, root, section(rules = mapOf("content" to "//v")), params(),
+            ),
         )
     }
 
     @Test
     fun `missing rule yields empty text`() = runBlocking {
-        val doc = documentOf("甲")
+        val root = FakeNode(rawText = "甲")
         assertEquals(
             "",
-            evaluator().evaluateField(doc, doc, "author", section(), params(), XbsParsePhase.Parse2),
+            evaluator().evaluateField(root, root, "author", section(), params(), XbsParsePhase.Parse2),
         )
     }
 
+    // ── 下一页 ───────────────────────────────────────────────────────────
+
     @Test
     fun `next page url keeps hash sentinel for the pagination layer`() = runBlocking {
-        val doc = documentOf("#none")
+        val root = FakeNode(rawText = "", hits = mapOf("//v" to listOf(FakeNode(rawText = "#none"))))
         val section = section(rules = mapOf("nextPageUrl" to "//v"))
 
         // `#` 必须原样返回：聚合层要靠它区分「没有下一页」和「尾页伪链接」
-        assertEquals("#none", evaluator().evaluateNextPageUrl(doc, doc, section, params()))
+        assertEquals("#none", evaluator().evaluateNextPageUrl(root, root, section, params()))
     }
 
     @Test
     fun `next page url is null when missing or blank`() = runBlocking {
-        val doc = documentOf("")
-        assertNull(evaluator().evaluateNextPageUrl(doc, doc, section(), params()))
+        val blank = FakeNode(rawText = "", hits = mapOf("//v" to listOf(FakeNode(rawText = ""))))
+        assertNull(evaluator().evaluateNextPageUrl(blank, blank, section(), params()))
         assertNull(
             evaluator().evaluateNextPageUrl(
-                doc, doc, section(rules = mapOf("nextPageUrl" to "//v")), params()
+                blank, blank, section(rules = mapOf("nextPageUrl" to "//v")), params()
             )
         )
     }
 
     // ── 假实现 ───────────────────────────────────────────────────────────
 
-    private fun evaluator() = XbsRuleEvaluator(FakeSelectorExecutor, FakeJs)
+    private fun evaluator(js: XbsJsRuntime = FakeJs) = XbsRuleEvaluator(FakeSelectorExecutor, js)
 
     private fun params() = XbsJsParams(configJson = "{}", paramsJson = "{}", result = null)
 
-    /** 一个「取到就返回固定文本」的文档：规则 `//v` 命中它自身。 */
-    private fun documentOf(text: String): XbsDocument = object : XbsDocument {
+    /** 同一份 HTML 既有原始串也有纯文本，用来区分 `raw()` 与 `text()` 两条取值路径。 */
+    private fun richChild(): XbsDocument = FakeNode(
+        rawText = "",
+        hits = mapOf(
+            "//v" to listOf(FakeNode(rawText = """<p>甲</p><b>乙</b>""", plainText = "甲乙"))
+        ),
+    )
+
+    /**
+     * 假文档：`select` 默认返回自身（模拟「子规则命中当前节点」），
+     * 需要多命中时通过 [hits] 指定。
+     */
+    private class FakeNode(
+        private val rawText: String,
+        private val plainText: String = rawText,
+        private val attrs: Map<String, String> = emptyMap(),
+        private val hits: Map<String, List<XbsNode>> = emptyMap(),
+    ) : XbsDocument {
         override val isJson: Boolean = false
-        override fun text(): String = text
-        override fun raw(): String = text
-        override fun tagName(): String = ""
-        override fun attributes(): Map<String, String> = emptyMap()
-        override fun select(xpath: String): List<XbsNode> = if (xpath == "//v") listOf(this) else emptyList()
+        override fun raw(): String = rawText
+        override fun text(): String = plainText
+        override fun tagName(): String = "div"
+        override fun attributes(): Map<String, String> = attrs
+        override fun select(xpath: String): List<XbsNode> = hits[xpath] ?: listOf(this)
+    }
+
+    private class RecordingJs : XbsJsRuntime {
+        var lastParams: XbsJsParams? = null
+
+        override suspend fun evalRule(
+            functionName: String,
+            body: String,
+            params: XbsJsParams,
+        ): XbsJsResult {
+            lastParams = params
+            return XbsJsResult.Value(params.result)
+        }
     }
 
     private object FakeJs : XbsJsRuntime {

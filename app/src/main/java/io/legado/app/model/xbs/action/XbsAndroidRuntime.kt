@@ -3,6 +3,7 @@ package io.legado.app.model.xbs.action
 import android.content.Context
 import io.legado.app.constant.AppLog
 import io.legado.app.help.http.CookieManager.cookieJarHeader
+import io.legado.app.help.http.CookieStore
 import io.legado.app.help.http.okHttpClient
 import io.legado.app.model.xbs.contract.XbsHostEnv
 import io.legado.app.model.xbs.contract.XbsKernelExecuting
@@ -50,6 +51,17 @@ class XbsAndroidHostEnv : XbsHostEnv {
     private val kv by lazy {
         appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     }
+
+    /**
+     * Cookie 走 Legado 自己的存储（`CookieStore`），**不另建一份**：
+     * 脚本 `login()` 拿到的会话必须和正常请求链路共用同一份 Cookie，
+     * 否则「脚本登录成功了但正文请求还是游客」这类问题会无从查起。
+     */
+    override fun cookieValue(url: String, name: String): String? =
+        cookieMap(url)[name]
+
+    override fun cookieMap(url: String): Map<String, String> =
+        CookieStore.cookieToMap(CookieStore.getCookie(url))
 
     override fun cacheDir(): File = root
 

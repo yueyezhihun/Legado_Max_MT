@@ -2,7 +2,6 @@ package io.legado.app.model.xbs.action
 
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
-import io.legado.app.model.xbs.contract.XbsBookDict
 import io.legado.app.model.xbs.contract.XbsHostEnv
 import io.legado.app.model.xbs.contract.XbsRequestChannel
 import io.legado.app.model.xbs.contract.XbsRunReport
@@ -21,7 +20,6 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -45,7 +43,7 @@ import java.util.concurrent.ConcurrentLinkedQueue
  *
  * - 书源：`/root/workspace/analysis/corpus/95txt_source.json` 的 `九五小说-v0812`。
  *   该文件不在仓库里（CI checkout 没有 `analysis/`），所以下面按仓库既有惯例
- *   （`XbsRealRuleFixtureTest` / `Xbs58txtShapeTest` 同样做法）把**四段原文逐字节内嵌**。
+ *   （`XbsRealRuleFixtureTest` / `Xbs95txtShapeTest` 同样做法）把**四段原文逐字节内嵌**。
  *   唯一没内嵌的是 `bookWorld`（17 个分类、占原文 80% 体积，M2 四段一律不用它）。
  * - 页面：`app/src/test/resources/xbs/95txt/{searchBook,bookDetail,chapterList,chapterContent}.html`，
  *   真实 URL 见同目录 `manifest.json`：
@@ -103,7 +101,7 @@ class XbsKernelE2ETest {
 
     @After
     fun tearDown() {
-        server.shutdown()
+        if (::server.isInitialized) server.shutdown()
     }
 
     // ── 主链路：四段串跑 ────────────────────────────────────────────────
@@ -115,7 +113,7 @@ class XbsKernelE2ETest {
     @Test
     fun `95txt 四段全链路 search to chapterContent`() = runBlocking {
         // ① 搜索
-        val search = kernel.search(config, KEYWORD, 1)
+        val search = runStep(STEP_SEARCH) { kernel.search(config, KEYWORD, 1) }
         assertStepOk(STEP_SEARCH, search.report)
         assertTrue(
             "$STEP_SEARCH: 结果为空，至少要有一本书\n${describe(STEP_SEARCH, search.report)}",
@@ -133,7 +131,7 @@ class XbsKernelE2ETest {
             "$STEP_SEARCH: 搜索项没带 detailUrl/url，实际=${hit}\n${describe(STEP_SEARCH, search.report)}",
             detailUrl.isNotBlank(),
         )
-        val detail = kernel.bookDetail(config, detailUrl, book = hit)
+        val detail = runStep(STEP_DETAIL) { kernel.bookDetail(config, detailUrl, book = hit) }
         assertStepOk(STEP_DETAIL, detail.report)
         assertTrue(
             "$STEP_DETAIL: 详情为空字典，url=$detailUrl\n${describe(STEP_DETAIL, detail.report)}",
@@ -146,7 +144,7 @@ class XbsKernelE2ETest {
         )
 
         // ③ 目录：95txt 把目录内联在详情页，所以 inputUrl 与详情同地址
-        val toc = kernel.chapterList(config, detailUrl, book = detail.book)
+        val toc = runStep(STEP_TOC) { kernel.chapterList(config, detailUrl, book = detail.book) }
         assertStepOk(STEP_TOC, toc.report)
         assertTrue(
             "$STEP_TOC: 目录为空，url=$detailUrl\n${describe(STEP_TOC, toc.report)}",
@@ -160,14 +158,16 @@ class XbsKernelE2ETest {
 
         // ④ 正文：只抓第 1 页（MockWebServer 只挂了第 1 页；后续页 URL 会 404）。
         //    maxPageCount=1 是合法入参，内核按 limit 收敛，不是绕过分页逻辑。
-        val content = kernel.chapterContent(
-            source = config,
-            inputUrl = chapter.url,
-            chapterTitle = chapter.title,
-            maxPageCount = 1,
-            book = detail.book,
-            chapterVariables = emptyMap(),
-        )
+        val content = runStep(STEP_CONTENT) {
+            kernel.chapterContent(
+                source = config,
+                inputUrl = chapter.url,
+                chapterTitle = chapter.title,
+                maxPageCount = 1,
+                book = detail.book,
+                chapterVariables = emptyMap(),
+            )
+        }
         assertStepOk(STEP_CONTENT, content.report)
         assertContentIsReadable(STEP_CONTENT, content.title, content.content, content.report)
     }
@@ -176,7 +176,7 @@ class XbsKernelE2ETest {
 
     @Test
     fun `搜索段能拿到书单与书名`() = runBlocking {
-        val result = kernel.search(config, KEYWORD, 1)
+        val result = runStep(STEP_SEARCH) { kernel.search(config, KEYWORD, 1) }
         assertStepOk(STEP_SEARCH, result.report)
         assertTrue(
             "$STEP_SEARCH: 结果为空\n${describe(STEP_SEARCH, result.report)}",
@@ -190,7 +190,7 @@ class XbsKernelE2ETest {
 
     @Test
     fun `详情段能拿到书名作者与封面`() = runBlocking {
-        val result = kernel.bookDetail(config, DETAIL_URL, book = emptyMap())
+        val result = runStep(STEP_DETAIL) { kernel.bookDetail(config, DETAIL_URL, book = emptyMap()) }
         assertStepOk(STEP_DETAIL, result.report)
         assertTrue(
             "$STEP_DETAIL: 详情为空字典\n${describe(STEP_DETAIL, result.report)}",
@@ -204,11 +204,20 @@ class XbsKernelE2ETest {
             "$STEP_DETAIL: 书名应命真站点，实际=${result.book["bookName"]}\n${describe(STEP_DETAIL, result.report)}",
             result.book["bookName"].orEmpty().contains(EXPECTED_TITLE_KEY),
         )
+        assertTrue(
+            "$STEP_DETAIL: author 为空，book=${result.book}\n${describe(STEP_DETAIL, result.report)}",
+            !result.book["author"].isNullOrBlank(),
+        )
+        // cover 是不带 @js 的纯 @path: 规则，专门用来区分「节点没变成文本」与「JS 那段坏了」
+        assertTrue(
+            "$STEP_DETAIL: cover 为空，book=${result.book}\n${describe(STEP_DETAIL, result.report)}",
+            !result.book["cover"].isNullOrBlank(),
+        )
     }
 
     @Test
     fun `目录段章节数超过 10 且首章带地址`() = runBlocking {
-        val result = kernel.chapterList(config, DETAIL_URL, book = emptyMap())
+        val result = runStep(STEP_TOC) { kernel.chapterList(config, DETAIL_URL, book = emptyMap()) }
         assertStepOk(STEP_TOC, result.report)
         assertTrue(
             "$STEP_TOC: 章节数不足，实际=${result.chapters.size}（要求 > $MIN_CHAPTERS）\n${describe(STEP_TOC, result.report)}",
@@ -227,25 +236,44 @@ class XbsKernelE2ETest {
 
     @Test
     fun `正文段超过 300 字且已剥掉标签`() = runBlocking {
-        val result = kernel.chapterContent(
-            source = config,
-            inputUrl = CONTENT_URL,
-            chapterTitle = null,
-            maxPageCount = 1,
-            book = emptyMap(),
-            chapterVariables = emptyMap(),
-        )
+        val result = runStep(STEP_CONTENT) {
+            kernel.chapterContent(
+                source = config,
+                inputUrl = CONTENT_URL,
+                chapterTitle = null,
+                maxPageCount = 1,
+                book = emptyMap(),
+                chapterVariables = emptyMap(),
+            )
+        }
         assertStepOk(STEP_CONTENT, result.report)
         assertContentIsReadable(STEP_CONTENT, result.title, result.content, result.report)
     }
 
     // ── 断言工具 ────────────────────────────────────────────────────────
 
+    /**
+     * 跑内核的一段，把「内核直接抛异常」也变成**带上下文的断言失败**。
+     *
+     * 为什么需要它：内核在没跑通时往往不是「返回空结果」而是直接抛（例如 `@js` 拿到节点、
+     * 请求构造失败），那样放在 `assertTrue` 里的失败消息根本没机会执行，
+     * 排查只剩一句 `IllegalStateException`。这里**不吞异常**：照样让用例红，
+     * 只是把 hostEnv 日志一并带出来。断言失败（[AssertionError]）原样冒泡，不被改写。
+     */
+    private suspend fun <T> runStep(step: String, block: suspend () -> T): T = try {
+        block()
+    } catch (e: Exception) {
+        throw AssertionError(
+            "$step: 内核抛异常，说明这一段没跑完：${e.javaClass.simpleName}: ${e.message}\n" +
+                "hostEnv.log=${hostEnv.dump()}",
+            e,
+        )
+    }
+
     /** 每步都必须「零 errors + 走主路」。逃到 V8 也算没跑通（95txt 0 处 nativeTool）。 */
     private fun assertStepOk(step: String, report: XbsRunReport) {
         val context = describe(step, report)
         assertTrue("$step: report.errors 必须为空，实际=${report.errors}\n$context", report.errors.isEmpty())
-        assertNotNull("$step: report 不该是 null", report)
         assertTrue(
             "$step: 这条源不该走逃生通道，jsFallbackReason 应为 null，实际=${report.jsFallbackReason}\n$context",
             report.jsFallbackReason == null,
@@ -339,7 +367,7 @@ class XbsKernelE2ETest {
      * 否则将来给 bookWorld 补验收会打真站）。
      */
     private fun rewriteHost(wrapper: JsonObject, baseUrl: String) {
-        val root = wrapper.getAsJsonObject(SOURCE_ALIAS) ?: return
+        val root = wrapper.get(SOURCE_ALIAS)?.asJsonObject ?: return
         if (root.has(KEY_HOST)) root.addProperty(KEY_HOST, baseUrl)
         for ((_, value) in root.entrySet()) {
             val action = value as? JsonObject ?: continue
