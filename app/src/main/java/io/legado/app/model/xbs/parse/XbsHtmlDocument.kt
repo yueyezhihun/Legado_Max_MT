@@ -30,6 +30,9 @@ class XbsHtmlDocument internal constructor(
     private val mirror: XbsW3cDom.Mirror,
 ) : XbsDocument {
 
+    /** HTML/XML 文档：规则串走 XPath，不走 JSONPath。 */
+    override val isJson: Boolean = false
+
     override fun text(): String = ROOT_ONLY_HINT
 
     override fun raw(): String = ROOT_ONLY_HINT

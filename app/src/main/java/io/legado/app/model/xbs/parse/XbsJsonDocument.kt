@@ -33,6 +33,9 @@ import io.legado.app.model.xbs.contract.XbsNode
  */
 class XbsJsonDocument(val rootElement: JsonElement) : XbsDocument {
 
+    /** JSON 树：规则串走 JSONPath（`$` 开头 Jayway，其余斜杠轨）。 */
+    override val isJson: Boolean = true
+
     override fun text(): String = rootElement.toString()
 
     override fun raw(): String = rootElement.toString()
