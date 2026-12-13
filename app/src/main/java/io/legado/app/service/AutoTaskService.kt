@@ -806,15 +806,23 @@ class AutoTaskService : BaseService() {
             synchronized(notificationStateLock) {
                 notificationBuilder.setContentText(notificationContent)
                 val notification = notificationBuilder.build()
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                // 三级分支而不是「Q 分支里用 if 表达式选 type」：
+                // ServiceInfo.FOREGROUND_SERVICE_TYPE_SHORT_SERVICE 是 API 34(UPSIDE_DOWN_CAKE) 才有的常量，
+                // 而 FOREGROUND_SERVICE_TYPE_DATA_SYNC 是 API 29(Q)。原来两档都写在 `>= Q` 里，
+                // 虽然 useAlarmFgsMode() 内部已判 SDK_INT >= 35（运行时不会踩到），
+                // 但 lint 的 NewApi 只认「常量直接出现在足够高等级的 SDK_INT 分支内」，
+                // 跨方法（useAlarmFgsMode）的判断它追不到，所以必须在这里再拆一层。
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && useAlarmFgsMode()) {
                     startForeground(
                         NotificationId.AutoTaskService,
                         notification,
-                        if (useAlarmFgsMode()) {
-                            ServiceInfo.FOREGROUND_SERVICE_TYPE_SHORT_SERVICE
-                        } else {
-                            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-                        },
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_SHORT_SERVICE,
+                    )
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    startForeground(
+                        NotificationId.AutoTaskService,
+                        notification,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
                     )
                 } else {
                     startForeground(NotificationId.AutoTaskService, notification)
