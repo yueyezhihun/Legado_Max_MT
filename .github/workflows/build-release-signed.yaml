@@ -46,6 +46,8 @@ jobs:
         id: sign
         continue-on-error: true
         env:
+          KEYSTORE_B64_1: ${{ secrets.RELEASE_KEYSTORE_B64_1 }}
+          KEYSTORE_B64_2: ${{ secrets.RELEASE_KEYSTORE_B64_2 }}
           KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
           RAW_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
           RAW_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
@@ -58,7 +60,17 @@ jobs:
           echo "== 环境检查 =="
           echo "secret 原始长度: base64=${#KEYSTORE_BASE64} storePass=${#RAW_STORE_PASSWORD} alias=${#RAW_KEY_ALIAS} keyPass=${#RAW_KEY_PASSWORD}"
 
-          KS_B64=$(printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n ')
+          # 优先用两段 secret（手机复制容易在 5000 字符处被截断），退回单段
+          KS1=$(printf '%s' "$KEYSTORE_B64_1" | tr -d '\r\n ')
+          KS2=$(printf '%s' "$KEYSTORE_B64_2" | tr -d '\r\n ')
+          echo "两段长度: part1=${#KS1}（期望 2904） part2=${#KS2}（期望 2904）"
+          if [ ${#KS1} -gt 0 ]; then
+            KS_B64="$KS1$KS2"
+            echo "合并后长度: ${#KS_B64}（期望 5808）"
+          else
+            KS_B64=$(printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n ')
+            echo "使用单段 secret RELEASE_KEYSTORE_BASE64: ${#KS_B64}"
+          fi
           STORE_PASS=$(printf '%s' "$RAW_STORE_PASSWORD" | tr -d '\r\n')
           KEY_ALIAS=$(printf '%s' "$RAW_KEY_ALIAS" | tr -d '\r\n ')
           KEY_PASS=$(printf '%s' "$RAW_KEY_PASSWORD" | tr -d '\r\n')
@@ -66,7 +78,7 @@ jobs:
           echo "base64 前 32 字符: ${KS_B64:0:32}"
 
           if [ -z "$KS_B64" ]; then
-            echo "!! 缺少 secret: RELEASE_KEYSTORE_BASE64"
+            echo "!! 缺少 secret: RELEASE_KEYSTORE_B64_1 / RELEASE_KEYSTORE_B64_2"
             exit 1
           fi
 
