@@ -18,6 +18,8 @@ concurrency:
 jobs:
   unit-test:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -44,10 +46,48 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Run JVM Unit Tests
+        id: test
+        continue-on-error: true
         run: |
           chmod +x gradlew
           # 只跑 appMax 变体的 JVM 单测；androidTest 不进 PR CI（§16.4）
-          ./gradlew :app:testAppMaxDebugUnitTest --parallel --daemon
+          set -o pipefail
+          ./gradlew :app:testAppMaxDebugUnitTest --parallel --daemon 2>&1 | tee "$RUNNER_TEMP/build.log"
+
+      - name: 发布失败日志到 ci-logs tag
+        if: steps.test.outcome == 'failure'
+        run: |
+          LOG="$RUNNER_TEMP/build.log"
+          [ -f "$LOG" ] || echo "(没有单测日志)" > "$LOG"
+          mkdir -p "$RUNNER_TEMP/errrepo" && cd "$RUNNER_TEMP/errrepo"
+          git init -q
+          {
+            echo "=== 失败用例（surefire xml 摘录）==="
+            grep -h -A 14 "<failure" "$GITHUB_WORKSPACE"/app/build/test-results/testAppMaxDebugUnitTest/*.xml 2>/dev/null | head -160 \
+              || echo "(未找到 test-results，可能是构建期失败)"
+            echo
+            echo "=== gradle 输出里的错误行 ==="
+            grep -n -E "FAILED|error:|e: |What went wrong|Caused by" "$LOG" | tail -60 || true
+            echo
+            echo "=== gradle 输出尾部 ==="
+            tail -80 "$LOG"
+          } > ci-last-error.log
+          {
+            echo "# CI 日志（单测）"
+            echo
+            echo "- commit: $GITHUB_SHA"
+            echo "- run: https://github.com/${{ github.repository }}/actions/runs/$GITHUB_RUN_ID"
+            echo
+          } > meta.md
+          git -c user.email=ci@users.noreply.github.com -c user.name=ci add .
+          git -c user.email=ci@users.noreply.github.com -c user.name=ci commit -qm "unit test log: $GITHUB_SHA"
+          git tag -f ci-logs
+          git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
+          git push -f origin refs/tags/ci-logs
+
+      - name: 标记单测失败
+        if: steps.test.outcome == 'failure'
+        run: exit 1
 
       - name: Upload Test Reports
         if: always()
