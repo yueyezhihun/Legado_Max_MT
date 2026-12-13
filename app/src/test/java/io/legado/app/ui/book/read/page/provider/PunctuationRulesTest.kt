@@ -39,7 +39,7 @@ class PunctuationRulesTest {
 
     @Test
     fun `半角标点默认仍参与禁则`() {
-        assertTrue(PunctuationRules.LATIN_IN_CJK_RULES, "默认值必须为 true，否则既有书断行会突变")
+        assertTrue("默认值必须为 true，否则既有书断行会突变", PunctuationRules.LATIN_IN_CJK_RULES)
         listOf(",", ".", "?", "!", ":", ";", ")", "]", "}", ">").forEach { punct ->
             assertTrue("「$punct」默认应参与避头", PunctuationRules.isNoLineStart(punct))
         }
