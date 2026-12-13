@@ -194,21 +194,19 @@ object AutoTaskProtocol {
             .setPriority(priority)
             .build()
         // targetSdk 33+ 的 POST_NOTIFICATIONS 是运行时权限，没授权时通知会被静默丢弃；
-        // 这里显式判断，既给调用方准确回执，也满足 lint 的 MissingPermission 要求
-        if (!hasNotificationPermission(context)) {
+        // 这里就地判断（lint 的 MissingPermission 只认方法内的直接检查），给调用方准确回执
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
             return "通知未发送：未授予通知权限"
         }
         NotificationManagerCompat.from(context).notify(notifyId, notification)
         return "通知: $title"
     }
 
-    /**
-     * 通知权限是否已授予。Android 13 以下没有 POST_NOTIFICATIONS 运行时权限，视为已授予。
-     */
-    private fun hasNotificationPermission(context: Context): Boolean =
-        Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
-            PackageManager.PERMISSION_GRANTED
 
     private fun notifyBookUpdate(
         context: Context,
