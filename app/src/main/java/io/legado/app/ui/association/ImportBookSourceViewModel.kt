@@ -17,7 +17,7 @@ import io.legado.app.help.http.decompressed
 import io.legado.app.help.http.newCallResponseBody
 import io.legado.app.help.http.okHttpClient
 import io.legado.app.help.source.SourceHelp
-import io.legado.app.help.xbs.isXbsSource
+import io.legado.app.model.xbs.isXbsSource
 import io.legado.app.model.RuleUpdate
 import io.legado.app.utils.inputStream
 import io.legado.app.utils.isAbsUrl

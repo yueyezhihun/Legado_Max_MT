@@ -12,7 +12,7 @@ import io.legado.app.data.entities.toBookSource
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.config.SourceConfig
 import io.legado.app.help.source.SourceHelp
-import io.legado.app.help.xbs.isXbsSource
+import io.legado.app.model.xbs.isXbsSource
 import io.legado.app.utils.FileUtils
 import io.legado.app.utils.GSON
 import io.legado.app.utils.cnCompare

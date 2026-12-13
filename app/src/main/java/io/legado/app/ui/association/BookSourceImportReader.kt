@@ -7,9 +7,9 @@ import com.google.gson.stream.JsonReader
 import com.google.gson.stream.JsonToken
 import io.legado.app.data.entities.BookSource
 import io.legado.app.exception.NoStackTraceException
-import io.legado.app.help.xbs.XbsBookSourceMapper
-import io.legado.app.help.xbs.XbsCodec
-import io.legado.app.help.xbs.XbsFormatException
+import io.legado.app.model.xbs.XbsBookSourceMapper
+import io.legado.app.model.xbs.XbsCodec
+import io.legado.app.model.xbs.XbsFormatException
 import io.legado.app.model.jsSource.JsSourceConfig
 import io.legado.app.model.jsSource.JsSourceUpsert
 import io.legado.app.utils.GSON

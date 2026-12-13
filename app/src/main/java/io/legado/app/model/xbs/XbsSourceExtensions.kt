@@ -1,4 +1,4 @@
-package io.legado.app.help.xbs
+package io.legado.app.model.xbs
 
 import io.legado.app.data.entities.BookSource
 

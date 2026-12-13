@@ -1,4 +1,4 @@
-package io.legado.app.help.xbs
+package io.legado.app.model.xbs
 
 import com.google.gson.JsonParser
 import io.legado.app.constant.BookSourceType

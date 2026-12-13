@@ -14,8 +14,8 @@ import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.help.http.StrResponse
 import io.legado.app.help.source.exploreInfoMapList
 import io.legado.app.help.source.getBookType
-import io.legado.app.help.xbs.XBS_NEEDS_KERNEL_MESSAGE
-import io.legado.app.help.xbs.isXbsSource
+import io.legado.app.model.xbs.XBS_NEEDS_KERNEL_MESSAGE
+import io.legado.app.model.xbs.isXbsSource
 import io.legado.app.model.Debug
 import io.legado.app.model.jsSource.JsSourceBook
 import io.legado.app.model.jsSource.isJsSource
