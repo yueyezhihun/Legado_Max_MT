@@ -21,7 +21,7 @@ object DatabaseMigrations {
             migration_35_36, migration_36_37, migration_37_38, migration_38_39,
             migration_39_40, migration_40_41, migration_41_42, migration_42_43,
             migration_95_96, migration_96_97, migration_97_98, migration_98_99,
-            migration_99_100, migration_101_102
+            migration_99_100, migration_101_102, migration_104_105
         )
     }
 
@@ -699,6 +699,39 @@ object DatabaseMigrations {
     (exploreUrl is not null and trim(exploreUrl) <> '') hasExploreUrl, eventListener, bookSourceType
     from book_sources"""
             )
+        }
+    }
+
+    // =======================================================================
+    // 104 → 105：book_sources 表新增可空列 xbsRaw（香色闺阁 XBS 源整包原文）
+    // 非空即 XBS 源，解析与执行归 P2 的 XBS 内核；与 mainJs（JS 单文件源）语义不同，
+    // 不能复用，否则会被 model/jsSource/ 的执行器误接管。
+    //
+    // 为什么是手写 Migration 而不是 AutoMigration(104, 105)：AutoMigration 编译期要读
+    // 仓库内 app/schemas/ 里的 104.json 做 diff，而 104.json 是 CI 构建生成、未入库
+    // （仓库只提交到 103.json），用 AutoMigration 会直接编译失败。
+    // 可空 TEXT 列不带 DEFAULT，与实体里 `var xbsRaw: String? = null` 的 schema 期望一致。
+    // =======================================================================
+    private val migration_104_105 = object : Migration(104, 105) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            // 用 PRAGMA table_info 检查列是否已存在，避免在旧版本 SQLite 上因重复添加导致迁移失败
+            var hasXbsRaw = false
+            try {
+                db.query("SELECT name FROM pragma_table_info('book_sources') WHERE name='xbsRaw'").use { cursor ->
+                    hasXbsRaw = cursor.moveToFirst()
+                }
+            } catch (_: Exception) {
+                // 如果 PRAGMA 查询失败（极老的 SQLite 版本），尝试直接 ALTER，
+                // 让 SQLite 自身的 "duplicate column name" 错误来判断
+            }
+            if (!hasXbsRaw) {
+                try {
+                    db.execSQL("ALTER TABLE book_sources ADD COLUMN xbsRaw TEXT")
+                } catch (e: Exception) {
+                    // 列可能已存在（多进程并发迁移等极端场景），忽略错误继续
+                    android.util.Log.e("DatabaseMigrations", "104→105: 添加 xbsRaw 列失败", e)
+                }
+            }
         }
     }
 

@@ -105,6 +105,10 @@ data class BookSource(
     // 纯 JavaScript 单文件书源主脚本，非空时优先使用脚本抓取流程（不走规则解析链）
     @SerializedName("mainJs")
     var mainJs: String? = null,
+    // 香色闺阁（XBS）书源整包原文（.xbs 解密后的 JSON 文本），非空即 XBS 源。
+    // 与 mainJs 的区别：mainJs 是 JS 单文件源、由 model/jsSource/ 执行器接管；
+    // xbsRaw 只是原始载荷，解析与执行归 XBS 内核，塞给 mainJs 会被 JS 执行器误接管。
+    var xbsRaw: String? = null,
     @ColumnInfo(defaultValue = "0")
     var eventListener: Boolean = false, // 是否监听事件来执行回调规则
     @ColumnInfo(defaultValue = "0")
@@ -262,6 +266,7 @@ data class BookSource(
                 && equal(concurrentRate, source.concurrentRate)
                 && equal(jsLib, source.jsLib)
                 && equal(mainJs, source.mainJs)
+                && equal(xbsRaw, source.xbsRaw)
                 && equal(header, source.header)
                 && equal(loginUrl, source.loginUrl)
                 && equal(loginUi, source.loginUi)
