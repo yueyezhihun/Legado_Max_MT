@@ -160,7 +160,7 @@ android {
         }
         appMax {
             dimension = "app"
-            applicationId = "io.legado.app.yuedu"
+            applicationId = "com.yueyezhihun.mtsk"
             manifestPlaceholders = [app_name: "@string/app_name"]
         }
     }
@@ -447,11 +447,9 @@ dependencies {
     //noinspection GradleDependency,GradlePackageUpdate
     implementation(libs.hutool.crypto)
     
-    //firebase, 崩溃统计和性能统计
-    implementation platform(libs.firebase.bom)
-    implementation libs.firebase.analytics
-    implementation libs.firebase.perf
-    
+    //Firebase（崩溃统计/性能统计）已移除：红笺墨语 Max 不引入任何数据上报服务
+    //如需恢复，从上游 Suml-1/Legado_Max 取回本段依赖与 google-services 插件即可
+
     implementation libs.glide.recyclerview
     
     //LeakCanary, 内存泄露检测

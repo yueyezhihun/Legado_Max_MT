@@ -158,7 +158,7 @@
     <color name="border_card_surface">#1A000000</color>
 
     <!-- 启动图标底色（与原图标设计稿的背景色一致） -->
-    <color name="ic_launcher_background">#FF2C2F43</color>
+    <color name="ic_launcher_background">#FFE92C27</color>
 
     <!-- 备选启动图标底色 -->
     <color name="launcher_folio_bg">#FF1C2B39</color>
