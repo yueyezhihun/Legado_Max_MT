@@ -40,5 +40,176 @@
     "loginUrl": "function login() {}\n\nfunction checkjk() {\n    let jk = result[\"api\"];\n    let fhd = apiM[jk];\n    java.toast(`\\n当前接口${fhd?\"✓支持\":\"X不支持\"}FHD发言人\\n正在测试延迟...`);\n    let url = apiurl(\"测试\", 10, jk);\n    let res = java.ajaxTestAll([url], 3000, true)[0];\n    let time = res.callTime();\n    if (time < 0) {\n        java.toast(java.log(`\\n接口：${jk}\\n无法访问 ${time}`));\n        return\n    }\n    java.toast(`\\n接口：${jk}\\n延迟时间为${time}`);\n}\n\nfunction clear() {\n    if (result[\"自动清除缓存\"] == \"🔳\") return;\n    java.clearTtsCache();\n}",
     "name": "🌈Next引擎-长按切换音色",
     "url": "@js:apiurl(speakText,speakSpeed);"
+  },
+  {
+    "id": -101,
+    "name": "3.豆包·火山引擎",
+    "url": "https://openspeech.bytedance.com/api/v1/tts,{\"method\":\"POST\",\"headers\":{\"Authorization\":\"Bearer;{{source.getLoginInfoMap().get('AccessToken')}}\",\"Content-Type\":\"application/json\"},\"body\":{\"app\":{\"appid\":\"{{source.getLoginInfoMap().get('AppId')}}\",\"token\":\"{{source.getLoginInfoMap().get('AccessToken')}}\",\"cluster\":\"{{source.getLoginInfoMap().get('Cluster')}}\"},\"user\":{\"uid\":\"legado\"},\"audio\":{\"voice_type\":\"{{source.getLoginInfoMap().get('Voice')}}\",\"encoding\":\"mp3\",\"speed_ratio\":{{Math.min(Math.max(speakSpeed / 10, 0.5), 2.0)}},\"volume_ratio\":1.0,\"pitch_ratio\":1.0},\"request\":{\"reqid\":\"{{java.randomUUID()}}\",\"text\":\"{{seTtsJsonEscape(speakText)}}\",\"text_type\":\"plain\",\"operation\":\"query\"}}}",
+    "contentType": "audio/mpeg",
+    "concurrentRate": "0",
+    "enabledCookieJar": false,
+    "loginUrl": "function login() {}",
+    "loginUi": [
+      {
+        "name": "AppId",
+        "type": "text"
+      },
+      {
+        "name": "AccessToken",
+        "type": "password"
+      },
+      {
+        "name": "Cluster",
+        "type": "text",
+        "default": "volcano_tts"
+      },
+      {
+        "name": "Voice",
+        "type": "text",
+        "default": "zh_female_shuangkuai"
+      }
+    ],
+    "jsLib": "// T9 在线朗读预设公共工具：把朗读文本转义成可安全嵌入 JSON 字符串的形式（不含反斜杠源码，便于维护）\nvar seTtsBs = String.fromCharCode(92);\nvar seTtsQ = String.fromCharCode(34);\nfunction seTtsJsonEscape(s) {\n    return String(s == null ? '' : s).split(seTtsBs).join(seTtsBs + seTtsBs).split(seTtsQ).join(seTtsBs + seTtsQ).split(String.fromCharCode(10)).join(seTtsBs + 'n').split(String.fromCharCode(13)).join('');\n}",
+    "audioDecode": "base64",
+    "audioJsonPath": "$.data"
+  },
+  {
+    "id": -102,
+    "name": "4.MiniMax 语音",
+    "url": "https://api.minimax.chat/v1/t2a_v2,{\"method\":\"POST\",\"headers\":{\"Authorization\":\"Bearer {{source.getLoginInfoMap().get('ApiKey')}}\",\"Content-Type\":\"application/json\"},\"body\":{\"model\":\"{{source.getLoginInfoMap().get('Model')}}\",\"text\":\"{{seTtsJsonEscape(speakText)}}\",\"stream\":false,\"voice_setting\":{\"voice_id\":\"{{source.getLoginInfoMap().get('Voice')}}\",\"speed\":{{Math.min(Math.max(speakSpeed / 10, 0.5), 2.0)}},\"vol\":1.0,\"pitch\":0},\"audio_setting\":{\"sample_rate\":32000,\"bitrate\":128000,\"format\":\"mp3\",\"channel\":1}}}",
+    "contentType": "audio/mpeg",
+    "concurrentRate": "0",
+    "enabledCookieJar": false,
+    "loginUrl": "function login() {}",
+    "loginUi": [
+      {
+        "name": "ApiKey",
+        "type": "password"
+      },
+      {
+        "name": "Model",
+        "type": "text",
+        "default": "speech-01-turbo"
+      },
+      {
+        "name": "Voice",
+        "type": "text",
+        "default": "male-qn-qingse"
+      }
+    ],
+    "jsLib": "// T9 在线朗读预设公共工具：把朗读文本转义成可安全嵌入 JSON 字符串的形式（不含反斜杠源码，便于维护）\nvar seTtsBs = String.fromCharCode(92);\nvar seTtsQ = String.fromCharCode(34);\nfunction seTtsJsonEscape(s) {\n    return String(s == null ? '' : s).split(seTtsBs).join(seTtsBs + seTtsBs).split(seTtsQ).join(seTtsBs + seTtsQ).split(String.fromCharCode(10)).join(seTtsBs + 'n').split(String.fromCharCode(13)).join('');\n}",
+    "audioDecode": "hex",
+    "audioJsonPath": "$.data.audio"
+  },
+  {
+    "id": -103,
+    "name": "5.小米 MiMo",
+    "url": "https://api.xiaomimimo.com/v1/chat/completions,{\"method\":\"POST\",\"headers\":{\"Authorization\":\"Bearer {{source.getLoginInfoMap().get('ApiKey')}}\",\"api-key\":\"{{source.getLoginInfoMap().get('ApiKey')}}\",\"Content-Type\":\"application/json\"},\"body\":{\"model\":\"{{source.getLoginInfoMap().get('Model')}}\",\"messages\":[{\"role\":\"user\",\"content\":\"{{seTtsJsonEscape(source.getLoginInfoMap().get('Instruction'))}}\"},{\"role\":\"assistant\",\"content\":\"{{seTtsJsonEscape(speakText)}}\"}],\"audio\":{\"voice\":\"{{source.getLoginInfoMap().get('Voice')}}\",\"format\":\"mp3\",\"speed\":{{Math.min(Math.max(speakSpeed / 10, 0.5), 2.0)}}}}}",
+    "contentType": "audio/mpeg",
+    "concurrentRate": "0",
+    "enabledCookieJar": false,
+    "loginUrl": "function login() {}",
+    "loginUi": [
+      {
+        "name": "ApiKey",
+        "type": "password"
+      },
+      {
+        "name": "Model",
+        "type": "text",
+        "default": "mimo-v2.5-tts"
+      },
+      {
+        "name": "Voice",
+        "type": "text",
+        "default": "冰糖"
+      },
+      {
+        "name": "Instruction",
+        "type": "text",
+        "default": "请朗读以下内容"
+      }
+    ],
+    "jsLib": "// T9 在线朗读预设公共工具：把朗读文本转义成可安全嵌入 JSON 字符串的形式（不含反斜杠源码，便于维护）\nvar seTtsBs = String.fromCharCode(92);\nvar seTtsQ = String.fromCharCode(34);\nfunction seTtsJsonEscape(s) {\n    return String(s == null ? '' : s).split(seTtsBs).join(seTtsBs + seTtsBs).split(seTtsQ).join(seTtsBs + seTtsQ).split(String.fromCharCode(10)).join(seTtsBs + 'n').split(String.fromCharCode(13)).join('');\n}",
+    "audioDecode": "base64",
+    "audioJsonPath": "$.choices[0].message.audio.data"
+  },
+  {
+    "id": -104,
+    "name": "6.讯飞在线语音",
+    "url": "@js:seTtsXunfeiRequest(speakText, speakSpeed);",
+    "contentType": "audio/mpeg",
+    "concurrentRate": "0",
+    "enabledCookieJar": false,
+    "loginUrl": "function login() {}",
+    "loginUi": [
+      {
+        "name": "AppId",
+        "type": "text"
+      },
+      {
+        "name": "ApiKey",
+        "type": "password"
+      },
+      {
+        "name": "Voice",
+        "type": "text",
+        "default": "xiaoyan"
+      }
+    ],
+    "jsLib": "// T9 讯飞在线语音：X-Param 与 X-CheckSum 每次请求现算（curTime 只在同一次请求里取一次，避免跨秒不一致）\nfunction seTtsBase64(s) {\n    return Packages.android.util.Base64.encodeToString(new Packages.java.lang.String(s).getBytes('UTF-8'), 2);\n}\n\nfunction seTtsMd5Hex(s) {\n    var digest = Packages.java.security.MessageDigest.getInstance('MD5');\n    var bytes = digest.digest(new Packages.java.lang.String(s).getBytes('UTF-8'));\n    var hex = '';\n    for (var i = 0; i < bytes.length; i++) {\n        var v = bytes[i] & 255;\n        hex += (v < 16 ? '0' : '') + v.toString(16);\n    }\n    return hex;\n}\n\nfunction seTtsXunfeiRequest(text, speed) {\n    var info = source.getLoginInfoMap();\n    var appId = info.get('AppId') || '';\n    var apiKey = info.get('ApiKey') || '';\n    var voice = info.get('Voice') || 'xiaoyan';\n    if (!appId || !apiKey) {\n        throw new Error('请先在朗读引擎设置里填写讯飞 AppId 与 ApiKey');\n    }\n    var curTime = String(Math.floor(new Date().getTime() / 1000));\n    var speedParam = Math.round(Math.min(Math.max((speed == null ? 10 : speed) * 5, 1), 100));\n    var param = JSON.stringify({\n        auf: 'audio/L16;rate=16000',\n        aue: 'lame',\n        voice_name: voice,\n        speed: String(speedParam),\n        volume: '50',\n        pitch: '50',\n        engine_type: 'intp65'\n    });\n    var paramBase64 = seTtsBase64(param);\n    var headers = {\n        'X-Appid': appId,\n        'X-CurTime': curTime,\n        'X-Param': paramBase64,\n        'X-CheckSum': seTtsMd5Hex(apiKey + curTime + paramBase64),\n        'Content-Type': 'application/x-www-form-urlencoded; charset=utf-8'\n    };\n    return 'https://api.xfyun.cn/v1/service/v1/tts,' + JSON.stringify({\n        method: 'POST',\n        headers: headers,\n        body: 'text=' + java.encodeURI(text)\n    });\n}",
+    "audioDecode": "base64",
+    "audioJsonPath": "$.data"
+  },
+  {
+    "id": -105,
+    "name": "7.OpenAI 兼容 TTS",
+    "url": "{{source.getLoginInfoMap().get('BaseUrl')}}/audio/speech,{\"method\":\"POST\",\"headers\":{\"Authorization\":\"Bearer {{source.getLoginInfoMap().get('ApiKey')}}\",\"Content-Type\":\"application/json\"},\"body\":{\"model\":\"{{source.getLoginInfoMap().get('Model')}}\",\"input\":\"{{seTtsJsonEscape(speakText)}}\",\"voice\":\"{{source.getLoginInfoMap().get('Voice')}}\",\"response_format\":\"mp3\",\"speed\":{{Math.min(Math.max(speakSpeed / 10, 0.25), 4.0)}}}}",
+    "contentType": "audio/mpeg",
+    "concurrentRate": "0",
+    "enabledCookieJar": false,
+    "loginUrl": "function login() {}",
+    "loginUi": [
+      {
+        "name": "BaseUrl",
+        "type": "text",
+        "default": "https://api.openai.com/v1"
+      },
+      {
+        "name": "ApiKey",
+        "type": "password"
+      },
+      {
+        "name": "Model",
+        "type": "text",
+        "default": "tts-1"
+      },
+      {
+        "name": "Voice",
+        "type": "text",
+        "default": "alloy"
+      }
+    ],
+    "jsLib": "// T9 在线朗读预设公共工具：把朗读文本转义成可安全嵌入 JSON 字符串的形式（不含反斜杠源码，便于维护）\nvar seTtsBs = String.fromCharCode(92);\nvar seTtsQ = String.fromCharCode(34);\nfunction seTtsJsonEscape(s) {\n    return String(s == null ? '' : s).split(seTtsBs).join(seTtsBs + seTtsBs).split(seTtsQ).join(seTtsBs + seTtsQ).split(String.fromCharCode(10)).join(seTtsBs + 'n').split(String.fromCharCode(13)).join('');\n}",
+    "audioDecode": "none",
+    "audioJsonPath": null
+  },
+  {
+    "id": -106,
+    "name": "8.Fish Audio",
+    "url": "https://api.fish.audio/v1/tts,{\"method\":\"POST\",\"headers\":{\"Authorization\":\"Bearer {{source.getLoginInfoMap().get('ApiKey')}}\",\"Content-Type\":\"application/json\"},\"body\":{\"text\":\"{{seTtsJsonEscape(speakText)}}\",\"format\":\"mp3\",\"normalize\":true,\"prosody\":{\"speed\":{{Math.min(Math.max(speakSpeed / 10, 0.5), 2.0)}}}}}",
+    "contentType": "audio/mpeg",
+    "concurrentRate": "0",
+    "enabledCookieJar": false,
+    "loginUrl": "function login() {}",
+    "loginUi": [
+      {
+        "name": "ApiKey",
+        "type": "password"
+      }
+    ],
+    "jsLib": "// T9 在线朗读预设公共工具：把朗读文本转义成可安全嵌入 JSON 字符串的形式（不含反斜杠源码，便于维护）\nvar seTtsBs = String.fromCharCode(92);\nvar seTtsQ = String.fromCharCode(34);\nfunction seTtsJsonEscape(s) {\n    return String(s == null ? '' : s).split(seTtsBs).join(seTtsBs + seTtsBs).split(seTtsQ).join(seTtsBs + seTtsQ).split(String.fromCharCode(10)).join(seTtsBs + 'n').split(String.fromCharCode(13)).join('');\n}",
+    "audioDecode": "none",
+    "audioJsonPath": null
   }
 ]
