@@ -8,6 +8,9 @@ on:
     branches-ignore:
       - main
 
+permissions:
+  contents: write # 失败时把 gradle 日志推到 ci-logs tag，便于在无 token 环境读诊断
+
 # 确保在同一个分支上连续 push 时，取消之前的旧任务，节省资源
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -74,8 +77,36 @@ jobs:
 
       - name: Android Lint
         # 主线 flavor 单变体，避免全矩阵 lint 拖慢 CI
+        id: lint
+        continue-on-error: true
         run: |
-          ./gradlew :app:lintAppMaxDebug --daemon --warning-mode all
+          set -o pipefail
+          ./gradlew :app:lintAppMaxDebug --daemon --warning-mode all 2>&1 | tee "$RUNNER_TEMP/build.log"
+
+      - name: 发布失败日志到 ci-logs tag
+        if: steps.lint.outcome == 'failure'
+        run: |
+          LOG="$RUNNER_TEMP/build.log"
+          [ -f "$LOG" ] || echo "(没有 lint 日志)" > "$LOG"
+          mkdir -p "$RUNNER_TEMP/errrepo" && cd "$RUNNER_TEMP/errrepo"
+          git init -q
+          tail -c 80000 "$LOG" > ci-last-error.log
+          {
+            echo "# CI 日志（lint）"
+            echo
+            echo "- commit: $GITHUB_SHA"
+            echo "- run: https://github.com/${{ github.repository }}/actions/runs/$GITHUB_RUN_ID"
+            echo
+          } > meta.md
+          git -c user.email=ci@users.noreply.github.com -c user.name=ci add .
+          git -c user.email=ci@users.noreply.github.com -c user.name=ci commit -qm "lint log: $GITHUB_SHA"
+          git tag -f ci-logs
+          git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
+          git push -f origin refs/tags/ci-logs
+
+      - name: 标记 lint 失败
+        if: steps.lint.outcome == 'failure'
+        run: exit 1
 
       - name: Help Doc Map Verify
         # 校验 docs/help-doc-sync/map.json 的映射仍有效（本地 pre-commit 的 CI 兜底）
