@@ -62,6 +62,7 @@ import splitties.init.appCtx
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.InputStream
+import java.io.SequenceInputStream
 import java.net.ConnectException
 import java.net.SocketTimeoutException
 
@@ -365,30 +366,39 @@ class HttpReadAloudService : BaseReadAloudService(),
                         throw throwable
                     }
                 }
-                response.headers["Content-Type"]?.let { contentType ->
-                    val contentType = contentType.substringBefore(";")
-                    val ct = httpTts.contentType
-                    if (contentType == "application/json" || contentType.startsWith("text/")) {
-                        // 豆包/MiniMax/MiMo/讯飞这类服务商把音频放在 JSON 字段里（base64 或 hex），
-                        // 配了 audioJsonPath 就按路径取出并解码；没配说明用户没声明，只能按原来的报错处理
-                        val audioPath = httpTts.audioJsonPath
-                        if (audioPath.isNullOrBlank()) {
-                            throw NoStackTraceException(ttsBodyForError(response.body.string()))
-                        }
-                        val audioBytes = parseAudioFromJson(
-                            json = response.body.string(),
-                            path = audioPath,
-                            decode = httpTts.audioDecode
+                val responseContentType = response.headers["Content-Type"]?.substringBefore(";")
+                val ct = httpTts.contentType
+                val audioPath = httpTts.audioJsonPath
+                if (responseContentType == "application/json" ||
+                    responseContentType?.startsWith("text/") == true
+                ) {
+                    // 豆包/MiniMax/MiMo/讯飞这类服务商把音频放在 JSON 字段里（base64 或 hex），
+                    // 配了 audioJsonPath 就按路径取出并解码；没配说明用户没声明，只能按原来的报错处理
+                    if (audioPath.isNullOrBlank()) {
+                        throw NoStackTraceException(ttsBodyForError(response.body.string()))
+                    }
+                    val audioBytes = parseAudioFromJson(
+                        json = response.body.string(),
+                        path = audioPath,
+                        decode = httpTts.audioDecode
+                    )
+                    currentCoroutineContext().ensureActive()
+                    downloadErrorNo = 0
+                    return ByteArrayInputStream(audioBytes)
+                }
+                if (!audioPath.isNullOrBlank()) {
+                    // 有的服务商把 JSON 挂在 application/octet-stream（或干脆不写 Content-Type）下，
+                    // 只看开头一小段判断是不是 JSON，避免把整段 mp3 读进内存
+                    val stream = sniffJsonAudio(response.body.byteStream(), audioPath, httpTts.audioDecode)
+                    currentCoroutineContext().ensureActive()
+                    downloadErrorNo = 0
+                    return stream
+                }
+                if (responseContentType != null && ct?.isNotBlank() == true) {
+                    if (!responseContentType.matches(ct.toRegex())) {
+                        throw NoStackTraceException(
+                            "TTS服务器返回错误：" + response.body.string()
                         )
-                        currentCoroutineContext().ensureActive()
-                        downloadErrorNo = 0
-                        return ByteArrayInputStream(audioBytes)
-                    } else if (ct?.isNotBlank() == true) {
-                        if (!contentType.matches(ct.toRegex())) {
-                            throw NoStackTraceException(
-                                "TTS服务器返回错误：" + response.body.string()
-                            )
-                        }
                     }
                 }
                 currentCoroutineContext().ensureActive()
@@ -634,6 +644,9 @@ class HttpReadAloudService : BaseReadAloudService(),
 
 private const val TTS_ERROR_BODY_MAX_LENGTH = 200
 
+/** 判断"响应开头像不像 JSON"时最多读多少字节：够跳过 BOM 与空白，又不会把音频读进内存 */
+private const val JSON_PEEK_LENGTH = 64
+
 /**
  * 服务商返回的原文可能很长（整段 JSON 含 base64 音频），报错时只截取片段，
  * 既能让用户在日志里自查原因，又不至于把日志和异常信息撑爆。
@@ -682,16 +695,81 @@ internal fun decodeAudioText(text: String, decode: String?): ByteArray {
     return when (val mode = decode?.trim()?.lowercase()) {
         null, "", "none" -> value.toByteArray()
 
-        "base64" -> try {
-            Base64.decode(value, Base64.DEFAULT)
-        } catch (e: IllegalArgumentException) {
-            throw NoStackTraceException("base64 音频解码失败：${e.message}")
-        }
+        "base64" -> decodeBase64(value)
 
         "hex" -> hexToBytes(value)
 
         else -> throw NoStackTraceException("audioDecode 只支持 none/base64/hex，当前值：$mode")
     }
+}
+
+/**
+ * base64 解码：先按标准变体解，失败再按 URL-safe 变体解（少数服务商用 `-`/`_` 代替 `+`/`/`）。
+ * 两种都失败才抛错——不能静默返回空字节，否则用户只会得到一段坏音频。
+ */
+internal fun decodeBase64(text: String): ByteArray {
+    try {
+        return Base64.decode(text, Base64.DEFAULT)
+    } catch (_: IllegalArgumentException) {
+        // 不是标准变体，落到下面的 URL-safe 再试一次
+    }
+    return try {
+        Base64.decode(text, Base64.URL_SAFE)
+    } catch (e: IllegalArgumentException) {
+        throw NoStackTraceException("base64 音频解码失败：${e.message}")
+    }
+}
+
+/**
+ * 响应 Content-Type 不是 JSON、但 body 开头像 JSON 对象时（常见于 `application/octet-stream`），
+ * 按 audioJsonPath 解出音频并返回；开头不像 JSON 则把已读到的头部拼回流首，原样返回。
+ *
+ * 只读前缀判断，不会把整段音频读进内存。
+ */
+internal fun sniffJsonAudio(stream: InputStream, path: String, decode: String?): InputStream {
+    val prefix = ByteArray(JSON_PEEK_LENGTH)
+    val length = stream.readAtMost(prefix)
+    if (!looksLikeJsonObject(prefix, length)) {
+        return SequenceInputStream(ByteArrayInputStream(prefix, 0, length), stream)
+    }
+    // JSON 体一般不大（音频以 base64/hex 文本形式在内），拼完整再一次性解码，避免多字节字符被截断
+    val json = (prefix.copyOf(length) + stream.readBytes()).toString(Charsets.UTF_8)
+    return ByteArrayInputStream(parseAudioFromJson(json, path, decode))
+}
+
+/**
+ * 跳过 UTF-8 BOM 与空白后，判断首个有效字节是否为 `{`。
+ * 允许长度不足的前缀（响应体比前缀短时）。
+ */
+internal fun looksLikeJsonObject(prefix: ByteArray, length: Int = prefix.size): Boolean {
+    val limit = length.coerceIn(0, prefix.size)
+    var start = 0
+    if (limit >= 3 &&
+        prefix[0] == 0xEF.toByte() && prefix[1] == 0xBB.toByte() && prefix[2] == 0xBF.toByte()
+    ) {
+        start = 3
+    }
+    for (i in start until limit) {
+        val byte = prefix[i]
+        if (byte == ' '.code.toByte() || byte == '\n'.code.toByte() ||
+            byte == '\r'.code.toByte() || byte == '\t'.code.toByte()
+        ) {
+            continue
+        }
+        return byte == '{'.code.toByte()
+    }
+    return false
+}
+
+/** 尽量读满 buffer，读不满说明流已结束；返回实际读到的字节数 */
+private fun InputStream.readAtMost(buffer: ByteArray): Int {
+    var total = 0
+    while (total < buffer.size) {
+        val read = read(buffer, total, buffer.size - total)
+        if (read <= 0) break
+        total += read
+    }
+    return total
 }
 
 /**
