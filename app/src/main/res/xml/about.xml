@@ -50,6 +50,11 @@
             app:iconSpaceReserved="false" />
 
         <io.legado.app.lib.prefs.Preference
+            android:key="openSourceNotice"
+            android:title="@string/open_source_notice"
+            app:iconSpaceReserved="false" />
+
+        <io.legado.app.lib.prefs.Preference
             android:key="license"
             android:title="@string/license"
             app:iconSpaceReserved="false" />

@@ -66,6 +66,8 @@ class AboutFragment : PreferenceFragmentCompat() {
             "check_update" -> checkUpdate()
             "mail" -> requireContext().sendMail(getString(R.string.email))
             "license" -> showMdFile(getString(R.string.license), "LICENSE.md")
+            "openSourceNotice" ->
+                showMdFile(getString(R.string.open_source_notice), "OPEN_SOURCE_NOTICE.md")
             "disclaimer" -> showMdFile(getString(R.string.disclaimer), "disclaimer.md")
             "privacyPolicy" -> showMdFile(getString(R.string.privacy_policy), "privacyPolicy.md")
             "gzGzh" -> requireContext().sendToClip(getString(R.string.legado_gzh))

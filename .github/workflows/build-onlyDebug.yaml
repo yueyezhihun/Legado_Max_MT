@@ -9,6 +9,10 @@ on:
     branches:
       - test
 
+# 失败时把 gradle 日志推到 ci-logs 分支，便于在任意环境（含无 API token 的手机端）读诊断
+permissions:
+  contents: write
+
 # 同一个分支连续 push 时，取消旧任务，节省资源
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -43,12 +47,45 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Build Debug APK
+        id: build
+        continue-on-error: true
         run: |
           chmod +x gradlew
-          # 在 Linux 环境下执行，精准打包 AppMaxDebug 变体，并跳过 Google Services 检查
-          ./gradlew assembleAppMaxDebug -x processAppSDebugGoogleServices --parallel --daemon
+          set -o pipefail
+          # 在 Linux 环境下执行，精准打包 AppMaxDebug 变体
+          ./gradlew assembleAppMaxDebug --parallel --daemon --stacktrace 2>&1 | tee "$RUNNER_TEMP/build.log"
+
+      - name: 发布失败日志到 ci-logs 分支
+        if: steps.build.outcome == 'failure'
+        run: |
+          # 只保留末尾片段：gradle 的 "What went wrong" 在结尾
+          tail -c 80000 "$RUNNER_TEMP/build.log" > "$RUNNER_TEMP/ci-last-error.log"
+          mkdir -p "$RUNNER_TEMP/errrepo" && cd "$RUNNER_TEMP/errrepo"
+          git init -q
+          cp ../ci-last-error.log .
+          {
+            echo "# CI 失败日志"
+            echo
+            echo "- commit: $GITHUB_SHA"
+            echo "- run: https://github.com/${{ github.repository }}/actions/runs/$GITHUB_RUN_ID"
+            echo "- workflow: $GITHUB_WORKFLOW / ${{ github.job }}"
+            echo
+          } > meta.md
+          git -c user.email=ci@users.noreply.github.com -c user.name=ci add .
+          git -c user.email=ci@users.noreply.github.com -c user.name=ci commit -qm "ci failure: $GITHUB_SHA"
+          # 用「浮动 tag」而不是分支：tag 推送不会触发其它 workflow（lint 会在任意非 main 分支 push 时跑）
+          git tag -f ci-logs
+          git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
+          git push -f origin refs/tags/ci-logs
+
+      - name: 标记构建失败
+        if: steps.build.outcome == 'failure'
+        run: |
+          echo "构建失败，日志已推到 ci-logs 分支" >&2
+          exit 1
 
       - name: Upload Debug APK
+        if: steps.build.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: debug-apk
