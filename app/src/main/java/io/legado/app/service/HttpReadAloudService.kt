@@ -3,6 +3,7 @@ package io.legado.app.service
 import android.annotation.SuppressLint
 import android.app.PendingIntent
 import android.net.Uri
+import android.util.Base64
 import androidx.core.net.toUri
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.C
@@ -40,6 +41,7 @@ import io.legado.app.model.analyzeRule.AnalyzeUrl
 import io.legado.app.ui.book.read.page.entities.TextChapter
 import io.legado.app.utils.FileUtils
 import io.legado.app.utils.MD5Utils
+import io.legado.app.utils.jsonPath
 import io.legado.app.utils.printOnDebug
 import io.legado.app.utils.servicePendingIntent
 import io.legado.app.utils.toastOnUi
@@ -57,6 +59,7 @@ import kotlinx.coroutines.sync.withLock
 import okhttp3.Response
 import org.htmlunit.corejs.javascript.WrappedException
 import splitties.init.appCtx
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.InputStream
 import java.net.ConnectException
@@ -366,7 +369,20 @@ class HttpReadAloudService : BaseReadAloudService(),
                     val contentType = contentType.substringBefore(";")
                     val ct = httpTts.contentType
                     if (contentType == "application/json" || contentType.startsWith("text/")) {
-                        throw NoStackTraceException(response.body.string())
+                        // 豆包/MiniMax/MiMo/讯飞这类服务商把音频放在 JSON 字段里（base64 或 hex），
+                        // 配了 audioJsonPath 就按路径取出并解码；没配说明用户没声明，只能按原来的报错处理
+                        val audioPath = httpTts.audioJsonPath
+                        if (audioPath.isNullOrBlank()) {
+                            throw NoStackTraceException(ttsBodyForError(response.body.string()))
+                        }
+                        val audioBytes = parseAudioFromJson(
+                            json = response.body.string(),
+                            path = audioPath,
+                            decode = httpTts.audioDecode
+                        )
+                        currentCoroutineContext().ensureActive()
+                        downloadErrorNo = 0
+                        return ByteArrayInputStream(audioBytes)
                     } else if (ct?.isNotBlank() == true) {
                         if (!contentType.matches(ct.toRegex())) {
                             throw NoStackTraceException(
@@ -614,4 +630,86 @@ class HttpReadAloudService : BaseReadAloudService(),
         }
     }
 
+}
+
+private const val TTS_ERROR_BODY_MAX_LENGTH = 200
+
+/**
+ * 服务商返回的原文可能很长（整段 JSON 含 base64 音频），报错时只截取片段，
+ * 既能让用户在日志里自查原因，又不至于把日志和异常信息撑爆。
+ */
+internal fun ttsBodyForError(body: String, maxLength: Int = TTS_ERROR_BODY_MAX_LENGTH): String {
+    val singleLine = body.replace(Regex("\\s+"), " ").trim()
+    return if (singleLine.length <= maxLength) singleLine else singleLine.take(maxLength) + "…"
+}
+
+/**
+ * 从 JSON 响应体中按 JSONPath 取出音频字段并解码。
+ * 抽成顶层函数便于在 androidTest 里直接验证（不依赖服务与网络）。
+ *
+ * @param path 音频字段的 JSONPath，如 `$.data`、`$.choices[0].message.audio.data`
+ * @param decode 音频字段的编码，none|base64|hex，null 视为 none
+ * @throws NoStackTraceException 响应不是合法 JSON、路径取不到值、解码失败或解码结果为空
+ */
+internal fun parseAudioFromJson(json: String, path: String, decode: String?): ByteArray {
+    val document = try {
+        jsonPath.parse(json)
+    } catch (_: Exception) {
+        throw NoStackTraceException("TTS 返回的不是合法 JSON\n服务商返回：${ttsBodyForError(json)}")
+    }
+    val audioText = try {
+        document.read(path, String::class.java)
+    } catch (_: Exception) {
+        null
+    }
+    if (audioText.isNullOrBlank()) {
+        throw NoStackTraceException(
+            "JSON 里没取到音频字段（audioJsonPath=$path）\n服务商返回：${ttsBodyForError(json)}"
+        )
+    }
+    val audioBytes = decodeAudioText(audioText, decode)
+    if (audioBytes.isEmpty()) {
+        throw NoStackTraceException("音频字段解码后为空（audioJsonPath=$path，audioDecode=$decode）")
+    }
+    return audioBytes
+}
+
+/**
+ * 按 audioDecode 把音频字段解码成字节；none 时原样按文本转字节。
+ */
+internal fun decodeAudioText(text: String, decode: String?): ByteArray {
+    val value = text.trim()
+    return when (val mode = decode?.trim()?.lowercase()) {
+        null, "", "none" -> value.toByteArray()
+
+        "base64" -> try {
+            Base64.decode(value, Base64.DEFAULT)
+        } catch (e: IllegalArgumentException) {
+            throw NoStackTraceException("base64 音频解码失败：${e.message}")
+        }
+
+        "hex" -> hexToBytes(value)
+
+        else -> throw NoStackTraceException("audioDecode 只支持 none/base64/hex，当前值：$mode")
+    }
+}
+
+/**
+ * hex 字符串转字节，跳过空白（部分服务商会按行折行返回）。
+ */
+private fun hexToBytes(hex: String): ByteArray {
+    val clean = hex.filterNot { it.isWhitespace() }
+    if (clean.length % 2 != 0) {
+        throw NoStackTraceException("hex 音频长度为奇数（${clean.length}），无法解码")
+    }
+    val result = ByteArray(clean.length / 2)
+    for (i in result.indices) {
+        val high = Character.digit(clean[i * 2], 16)
+        val low = Character.digit(clean[i * 2 + 1], 16)
+        if (high < 0 || low < 0) {
+            throw NoStackTraceException("hex 音频含非 0-9a-f 字符：${ttsBodyForError(clean)}")
+        }
+        result[i] = ((high shl 4) or low).toByte()
+    }
+    return result
 }

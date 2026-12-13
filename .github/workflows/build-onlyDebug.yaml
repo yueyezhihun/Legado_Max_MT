@@ -53,7 +53,10 @@ jobs:
           chmod +x gradlew
           set -o pipefail
           # 在 Linux 环境下执行，精准打包 AppMaxDebug 变体
-          ./gradlew assembleAppMaxDebug --parallel --daemon --stacktrace 2>&1 | tee "$RUNNER_TEMP/build.log"
+          # 同时编译 androidTest（会跑 Room 迁移测试与 TTS 解码测试），
+          # 这样即使 CI 没有模拟器跑不到这些用例，至少能拦住编译错误
+          ./gradlew assembleAppMaxDebug assembleAppMaxDebugAndroidTest \
+            --parallel --daemon --stacktrace 2>&1 | tee "$RUNNER_TEMP/build.log"
 
       - name: 发布失败日志到 ci-logs 分支
         if: steps.build.outcome == 'failure'

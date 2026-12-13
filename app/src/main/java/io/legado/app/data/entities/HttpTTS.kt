@@ -19,6 +19,10 @@ data class HttpTTS(
     var name: String = "",
     var url: String = "",
     var contentType: String? = null,
+    /** 音频解码方式：none|base64|hex，为 null 时按 none 处理（服务商把音频放在 JSON 字段里时用） */
+    var audioDecode: String? = null,
+    /** 从 JSON 响应体取音频字段的 JSONPath（如 $.data）；为 null 表示不解析 JSON */
+    var audioJsonPath: String? = null,
     @ColumnInfo(defaultValue = "0")
     override var concurrentRate: String? = "0",
     override var loginUrl: String? = null,
@@ -44,6 +48,9 @@ data class HttpTTS(
         return name == source.name &&
                 url == source.url &&
                 contentType == source.contentType &&
+                // 空串与 null 都表示"没配"，否则对话框会把未改动误判成已修改
+                audioDecode?.takeIf { it.isNotBlank() } == source.audioDecode?.takeIf { it.isNotBlank() } &&
+                audioJsonPath?.takeIf { it.isNotBlank() } == source.audioJsonPath?.takeIf { it.isNotBlank() } &&
                 concurrentRate == source.concurrentRate &&
                 loginUrl == source.loginUrl &&
                 loginUi == source.loginUi &&
@@ -64,6 +71,8 @@ data class HttpTTS(
                     name = doc.readString("$.name")!!,
                     url = doc.readString("$.url")!!,
                     contentType = doc.readString("$.contentType"),
+                    audioDecode = doc.readString("$.audioDecode"),
+                    audioJsonPath = doc.readString("$.audioJsonPath"),
                     concurrentRate = doc.readString("$.concurrentRate"),
                     loginUrl = doc.readString("$.loginUrl"),
                     loginUi = if (loginUi is List<*>) GSON.toJson(loginUi) else loginUi?.toString(),

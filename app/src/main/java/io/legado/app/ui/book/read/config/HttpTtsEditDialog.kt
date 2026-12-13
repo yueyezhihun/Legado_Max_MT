@@ -91,6 +91,8 @@ class HttpTtsEditDialog() : BaseDialogFragment(R.layout.dialog_http_tts_edit, tr
         binding.tvName.setText(httpTTS.name)
         binding.tvUrl.setText(httpTTS.url)
         binding.tvContentType.setText(httpTTS.contentType)
+        binding.tvAudioDecode.setText(httpTTS.audioDecode)
+        binding.tvAudioJsonPath.setText(httpTTS.audioJsonPath)
         binding.tvConcurrentRate.setText(httpTTS.concurrentRate)
         binding.tvLoginUrl.setText(httpTTS.loginUrl)
         binding.tvLoginUi.setText(httpTTS.loginUi)
@@ -188,6 +190,9 @@ class HttpTtsEditDialog() : BaseDialogFragment(R.layout.dialog_http_tts_edit, tr
             name = binding.tvName.text.toString(),
             url = binding.tvUrl.text.toString(),
             contentType = binding.tvContentType.text?.toString(),
+            // 空串与 null 等价（audioDecode 默认 none），否则 equal() 会一直判定为已修改
+            audioDecode = binding.tvAudioDecode.text?.toString()?.takeIf { it.isNotBlank() },
+            audioJsonPath = binding.tvAudioJsonPath.text?.toString()?.takeIf { it.isNotBlank() },
             concurrentRate = binding.tvConcurrentRate.text?.toString(),
             loginUrl = binding.tvLoginUrl.text?.toString(),
             loginUi = binding.tvLoginUi.text?.toString(),

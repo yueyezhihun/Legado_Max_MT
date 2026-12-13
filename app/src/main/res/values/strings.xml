@@ -334,6 +334,8 @@
     <string name="progress_show">%1$s      Progress %2$d/%3$d</string>
     <string name="tts_fix">Please install and select Chinese TTS!</string>
     <string name="tts_init_failed">TTS initialization failed!</string>
+    <string name="tts_audio_decode">Audio decode (none/base64/hex)</string>
+    <string name="tts_audio_json_path">Audio JSON path (e.g. $.data)</string>
     <string name="jf_convert">Simplified conversion</string>
     <string name="jf_convert_o">Off</string>
     <string name="jf_convert_f">Simplified to traditional</string>
