@@ -90,7 +90,19 @@ jobs:
           [ -f "$LOG" ] || echo "(没有 lint 日志)" > "$LOG"
           mkdir -p "$RUNNER_TEMP/errrepo" && cd "$RUNNER_TEMP/errrepo"
           git init -q
-          tail -c 80000 "$LOG" > ci-last-error.log
+          # gradle 控制台只说 "First failure"，完整清单在 txt 报告里；不把它捞出来就只能一轮修一个
+          # （每轮约 10 分钟）。这里把报告里的每条 Error/Warning 都带进日志。
+          RPT="$GITHUB_WORKSPACE/app/build/reports/lint-results-appMaxDebug.txt"
+          if [ -f "$RPT" ]; then
+            echo "===== lint 报告问题清单 =====" > ci-last-error.log
+            grep -E "^[^ ].*: (Error|Warning):" "$RPT" | head -120 >> ci-last-error.log
+            echo >> ci-last-error.log
+            echo "===== gradle 日志尾部 =====" >> ci-last-error.log
+            tail -c 30000 "$LOG" >> ci-last-error.log
+          else
+            echo "(没有 lint txt 报告)" > ci-last-error.log
+            tail -c 60000 "$LOG" >> ci-last-error.log
+          fi
           {
             echo "# CI 日志（lint）"
             echo
