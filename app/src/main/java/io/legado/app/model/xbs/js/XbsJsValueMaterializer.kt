@@ -10,13 +10,25 @@ import org.htmlunit.corejs.javascript.Scriptable
 import org.htmlunit.corejs.javascript.ScriptableObject
 
 /**
- * 「一条规则本运行时跑不了」的信号，由 [XbsRhinoJsRuntime] 转成 `XbsJsResult.Unsupported`。
+ * 「这条规则本运行时跑不了」的信号，由 [XbsRhinoJsRuntime] 转成 `XbsJsResult.Unsupported`。
  *
  * 只有两种情况该抛出它（其余运行期异常一律如实上抛，见设计笔记 `14-xbs-js-bridge.md` §8-③）：
- * 1. 需要真 DOM / 真网络（`document` / `fetch` 之类），交给 M2 的 WebView 逃生通道；
- * 2. 需要 M3 才有的能力（如把 `XbsNode` 塞进 JS）。
+ * 1. 需要真 DOM / 真网络（`document` / `fetch` 之类，判定见 [XbsJsErrors.isWebOnlyGlobal]）；
+ * 2. 需要 M3 才有的能力（`nativeTool` 的 24 个 API）。
+ *
+ * ⚠ **不是**"实现还没写全"的垃圾桶：值本身没法被表示（如节点注入）走
+ * [XbsJsBridgeException]，那是可读的硬错误，不许静默降级成空值。
  */
 class XbsUnsupportedException(message: String) : RuntimeException(message)
+
+/**
+ * 桥内部的硬错误：值没法按当前能力表示出来。
+ *
+ * 与 [XbsUnsupportedException] 的区别是"责任在谁"：这里说明**数据形状超出了当前实现**，
+ * 调用方应当看到一条可读的错误（例如「result 是节点，节点注入要等 M3」），
+ * 而不是把它当成"走慢路径"的信号悄悄换成 WebView、或退化成空字符串。
+ */
+class XbsJsBridgeException(message: String) : IllegalStateException(message)
 
 /**
  * 参数物化与返回值还原。
@@ -87,18 +99,23 @@ internal class XbsJsValueMaterializer(
     /**
      * 任意 Kotlin 值 → JS 值（`result` 实参用）。
      *
-     * @throws XbsUnsupportedException 值需要 M3 的能力（节点注入）时。
+     * @throws XbsJsBridgeException 值需要当前实现还没有的能力（如节点注入）或无法序列化时。
+     *   刻意**不**转成 `Unsupported`：那会把「数据形状超出实现」误报成「这条规则要用浏览器」。
      */
     fun valueToJs(value: Any?): Any? = when (value) {
         null -> null
-        is XbsNode -> throw XbsUnsupportedException("@js 的 result 实参是节点：节点注入要等 M3 的 nativeTool")
+        is XbsNode -> throw XbsJsBridgeException(
+            "@js 的 result 实参是节点（${value.javaClass.simpleName}）：节点注入要等 M3，不能当空字符串静默降级"
+        )
+
         is Boolean, is String -> value
         is ByteArray -> value
         is Int, is Long, is Short, is Byte -> (value as Number).toDouble()
         is Number, is Char -> value
         // 集合：结构与类型完全交给 JSON，避免 Java 包装下解构/stringify 静默失效
-        is Map<*, *>, is Collection<*>, is Array<*> ->
-            jsonToJs(toJson(value)) ?: throw XbsUnsupportedException("集合无法序列化为 JSON: ${value.javaClass.name}")
+        is Map<*, *>, is Collection<*>, is Array<*> -> jsonToJs(toJson(value))
+            ?: throw XbsJsBridgeException("集合无法序列化为 JSON: ${value.javaClass.name}")
+
         is Scriptable -> value
         else -> value
     }

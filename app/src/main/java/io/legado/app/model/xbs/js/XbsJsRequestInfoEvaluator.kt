@@ -24,12 +24,16 @@ import io.legado.app.model.xbs.contract.XbsTopKeys
  * 也就是说「搜索的第一步」就是 JS 求值 —— 没有这个实现，M1 连一个请求都发不出去。
  * 因此它属于 T5（JS 桥）而不是 T4（传输层）。
  *
- * ## `config` 是怎么造出来的
+ * ## 两级 `httpHeaders` 只有**一个口径**：`XbsSection.httpHeaders()`
  *
- * 脚本读的是 `config.host` 与 `config.httpHeaders`。源是两级结构（源根 + 动作段），
- * 两级的 `httpHeaders` 要**合并且动作段优先** —— 这条规则已经由 [XbsSection.httpHeaders]
- * 实现了，所以这里以 `rootConfig()` 为底、把合并结果覆盖上去，
- * 保证「脚本里的 config.httpHeaders」与「传输层真正带的请求头」是同一份数据。
+ * iOS 的判据是「动作段**有没有这个键**」（`XBSRequestBuilder.swift:44-50`）：有就整份采用、
+ * 没有才回落源根；`XBSRequest.swift:8` 明说「整体覆盖、不合并」。
+ * 这条规则（含"动作段声明空字典也算声明"这个边界）由 [XbsSection.httpHeaders] 实现，
+ * 这里**只调用它，不自己判断层级** —— 全库若有两份「该用哪一层的头」的判定，
+ * 表现就是「某个站 403」或「脚本看到的头 ≠ 传输层带的头」，只在特定源上复现。
+ *
+ * 同一份结果同时喂给 `config.httpHeaders` 与 [XbsRequestSpec.httpHeaders]，
+ * 保证脚本看到的和真正发出去的永远是同一份数据。
  *
  * ## 不支持的情况
  *
@@ -49,7 +53,9 @@ class XbsJsRequestInfoEvaluator(
         val body = stripJsPrefix(rawRule)
             ?: throw IllegalStateException("requestInfo 不是 @js 规则，模板拼接走规则层：$rawRule")
 
-        val configJson = buildConfigJson(section)
+        // 单一口径：层级判定（动作段优先 / 键存在即整份采用 / 空字典也算声明）全在 section 实现里
+        val headers = section.httpHeaders()
+        val configJson = buildConfigJson(section, headers)
         val jsParams = XbsJsParams(
             configJson = configJson,
             paramsJson = params.paramsJson,
@@ -59,19 +65,23 @@ class XbsJsRequestInfoEvaluator(
             is XbsJsResult.Unsupported ->
                 throw IllegalStateException("requestInfo 需要逃生通道（M2）：${result.reason}")
 
-            is XbsJsResult.Value -> toRequestSpec(section, result.value)
+            is XbsJsResult.Value -> toRequestSpec(result.value, headers)
         }
     }
 
-    private fun toRequestSpec(section: XbsSection, value: Any?): XbsRequestSpec {
+    private fun toRequestSpec(
+        value: Any?,
+        defaultHeaders: Map<String, String>,
+    ): XbsRequestSpec {
         // 允许规则只返回 URL 字符串（等价于 {"url": "..."}）
         if (value is String) {
-            return XbsRequestSpec(url = value.requireUrl(), httpHeaders = section.httpHeaders())
+            return XbsRequestSpec(url = value.requireUrl(), httpHeaders = defaultHeaders)
         }
         val map = value as? Map<*, *>
             ?: throw IllegalStateException("requestInfo 必须返回对象或 URL 字符串，实际返回: ${value?.javaClass?.name}")
         val url = (map[KEY_URL] as? String).requireUrl()
-        val headers = map[KEY_HTTP_HEADERS].toHeaders() ?: section.httpHeaders()
+        // 规则自己给了 httpHeaders 就用它（iOS 同：脚本返回值优先，不合并）
+        val headers = map[KEY_HTTP_HEADERS].toHeaders() ?: defaultHeaders
         val method = when {
             (map[KEY_METHOD] as? String).orEmpty().isNotBlank() -> map[KEY_METHOD].toString().uppercase()
             map[KEY_POST] == true -> "POST"
@@ -86,16 +96,19 @@ class XbsJsRequestInfoEvaluator(
         )
     }
 
-    private fun buildConfigJson(section: XbsSection): String {
+    private fun buildConfigJson(section: XbsSection, headers: Map<String, String>): String {
+        // iOS `XBSRequestBuilder.swift:46-53`：config = **动作段**配置为底，
+        // 动作段没写 host 才注入源根的 host，httpHeaders 用统一口径的结果覆盖。
+        // 底用 rootConfig 是错的：脚本读 `config.pageSize` / 动作段自定义键时会拿到源根的值或 undefined。
         val config = JsonObject()
-        // 源根放在最前：动作段若同名键，后面覆盖
-        section.rootConfig().entrySet().forEach { (key, value) -> config.add(key, value) }
-        val mergedHeaders = section.httpHeaders()
-        if (mergedHeaders.isNotEmpty()) {
-            val headers = JsonObject()
-            mergedHeaders.forEach { (key, value) -> headers.addProperty(key, value) }
-            config.add(XbsTopKeys.HTTP_HEADERS, headers)
+        section.actionConfig().entrySet().forEach { (key, value) -> config.add(key, value) }
+        if (!config.has(XbsTopKeys.HOST)) {
+            section.rootConfig().get(XbsTopKeys.HOST)?.let { config.add(XbsTopKeys.HOST, it) }
         }
+        // 脚本里的 config.httpHeaders 必须与传输层带的那份完全一致
+        val headerObject = JsonObject()
+        headers.forEach { (key, value) -> headerObject.addProperty(key, value) }
+        config.add(XbsTopKeys.HTTP_HEADERS, headerObject)
         return config.toString()
     }
 

@@ -132,7 +132,10 @@ object XbsRuleDivider {
         for (group in groups) {
             segments.addAll(splitBySinglePipe(group.trim()))
         }
-        return segments.map(::normalize)
+        // 真实源的链尾常带分隔符：`"…/@href||@js:…"` 在被 `@js:` 截断后，head 是以 `"||"` 结尾的，
+        // 切出来会多一个空段。空段必须丢掉，否则会多出一条 `Path("")` 指令，
+        // 而 `Path("")` 在求值期会「落空」，看起来无害，实际会把 `@path:` 的短路语义搅乱。
+        return segments.filter { it.isNotEmpty() }.map(::normalize)
     }
 
     /** 组内按 `|` 切的前提：真的含 `|`，且这一段里出现了管道标记。 */

@@ -76,6 +76,26 @@ interface XbsSection {
      */
     fun actionKeys(): Set<String>
 
+    /**
+     * 注入给 `@js` 的 `config` 对象的 JSON 文本：**源根 config + 已定稿的 [httpHeaders]**。
+     *
+     * 为什么要有这个（而不是让每层自己拼）：脚本里的 `config.httpHeaders`
+     * 与传输层真正带出去的头**必须是同一份**。两处各自拼一次，差别只在
+     * 「动作段声明了空 `httpHeaders`」或「`moreKeys` 里也有 `httpHeaders`」这类源上出现，
+     * 表现是「脚本以为带了头、实际没带」或者反过来 —— 只在特定源复现，极难查。
+     *
+     * 给默认实现是刻意的：假实现（单测里的 FakeSection）不必再抄一遍这条链，
+     * 也就不会出现「测试里合并、生产里覆盖」这种自欺欺人的绿。
+     */
+    fun configJson(): String {
+        val config = JsonObject()
+        rootConfig().entrySet().forEach { (key, value) -> config.add(key, value) }
+        val headers = JsonObject()
+        httpHeaders().forEach { (key, value) -> headers.addProperty(key, value) }
+        config.add(XbsTopKeys.HTTP_HEADERS, headers)
+        return config.toString()
+    }
+
     /** 动作段原始对象，给确实需要嵌套结构的场景（如 `moreKeys` 子树）。 */
     fun actionConfig(): JsonObject
 

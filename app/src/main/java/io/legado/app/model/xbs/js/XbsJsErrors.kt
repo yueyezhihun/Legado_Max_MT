@@ -1,7 +1,7 @@
 package io.legado.app.model.xbs.js
 
 /**
- * 从 Rhino 的错误消息里解析「未声明的非 ASCII 标识符」。
+ * 从 Rhino 的错误消息里解析「未声明的标识符」，并判定它是不是"浏览器独有"的全局对象。
  *
  * 香色源把中文当变量名用，例如 `${encodeURIComponent(小说)}`、`encodeURIComponent(短剧)`
  * （iOS 端同一套兜底：`XBSJavaScriptCoreRunner.swift:126-139`，最多重试 4 次）。
@@ -36,6 +36,29 @@ object XbsJsErrors {
 
     private const val MAX_IDENTIFIER_LENGTH = 32
 
+    /**
+     * 「浏览器/网络独有」的全局对象白名单。
+     *
+     * 只有命中这张表的未声明标识符才转成 `XbsJsResult.Unsupported`（交给 M2 的 WebView 逃生通道）。
+     * **可枚举是硬要求**（Lead 明确）：判定必须是「查表」而不是「拿异常文本猜」——
+     * 判错了要么把能跑的规则丢去慢路径，要么把跑不了的静默给空值，两种都极难查。
+     *
+     * 反过来，`JSON` / `Math` / `String` / `encodeURIComponent` 这类**标准内建**
+     * 绝不允许出现在这里：它们本来就有，真报未声明说明是别的 bug。
+     */
+    private val WEB_ONLY_GLOBALS = setOf(
+        "document",
+        "window",
+        "fetch",
+        "XMLHttpRequest",
+        "DOMParser",
+        "localStorage",
+        "sessionStorage",
+        "navigator",
+        "location",
+        "jQuery",
+    )
+
     /** Rhino 实际形态：`ReferenceError: "小说" is not defined.` */
     private val QUOTED = Regex("""^ReferenceError:\s*"([^"]+)"\s+is not defined""")
 
@@ -48,21 +71,34 @@ object XbsJsErrors {
     /** 标识符允许的字符：字母（含 CJK）、数字、下划线、美元符。 */
     private fun isIdentifierChar(c: Char): Boolean = c.isLetterOrDigit() || c == '_' || c == '$'
 
+    /** 该名字是否属于「浏览器独有全局对象」白名单（纯查表，可单测）。 */
+    fun isWebOnlyGlobal(name: String?): Boolean = name != null && name in WEB_ONLY_GLOBALS
+
     /**
-     * @return 可以当字符串常量注入的标识符名；不是「未声明非 ASCII 标识符」时返回 `null`。
+     * 从 `ReferenceError` 消息里取出未声明的标识符名（**不限制字符集**，供白名单判定用）。
+     *
+     * @return 标识符名；消息不是「未声明标识符」类错误时返回 `null`
      */
-    fun extractUndeclaredNonAsciiIdentifier(message: String?): String? {
+    fun extractUndeclaredIdentifier(message: String?): String? {
         if (message.isNullOrBlank()) return null
-        // Rhino 的消息是多行的（带 Source context），只看第一行
         val firstLine = message.lineSequence().firstOrNull()?.trim().orEmpty()
         if (firstLine.isEmpty()) return null
-        val candidate = (QUOTED.find(firstLine)
+        return (QUOTED.find(firstLine)
             ?: BARE.find(firstLine)
             ?: JS_CORE.find(firstLine))
             ?.groupValues?.getOrNull(1)
             ?.trim()
             ?.removeSurrounding("\"")
-            ?: return null
+            ?.takeIf { it.isNotEmpty() && it.length <= MAX_IDENTIFIER_LENGTH }
+    }
+
+    /**
+     * 只认「非 ASCII 的未声明标识符」——中文变量名兜底的注入对象。
+     *
+     * @return 可以当字符串常量注入的标识符名；其他情况返回 `null`
+     */
+    fun extractUndeclaredNonAsciiIdentifier(message: String?): String? {
+        val candidate = extractUndeclaredIdentifier(message) ?: return null
         return candidate.takeIf(::isInjectableIdentifier)
     }
 

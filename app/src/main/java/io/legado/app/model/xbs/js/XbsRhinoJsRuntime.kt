@@ -91,13 +91,13 @@ class XbsRhinoJsRuntime(
                 return toResult(scope.eval(source), materializer)
             } catch (e: ScriptException) {
                 val message = e.message
-                val identifier = XbsJsErrors.extractUndeclaredNonAsciiIdentifier(message)
-                if (identifier == null) {
-                    webOnlyMissingName(message)?.let { name ->
-                        return XbsJsResult.Unsupported("规则依赖浏览器环境: $name")
-                    }
-                    throw e
+                // 逃生通道判定：只认白名单里的浏览器独有全局对象（查表，不猜文本）
+                val missing = XbsJsErrors.extractUndeclaredIdentifier(message)
+                if (XbsJsErrors.isWebOnlyGlobal(missing)) {
+                    return XbsJsResult.Unsupported("规则依赖浏览器环境: $missing")
                 }
+                val identifier = XbsJsErrors.extractUndeclaredNonAsciiIdentifier(message)
+                if (identifier == null) throw e
                 if (retries <= 0) throw e
                 // 已经注入过却还在报同一个未声明：说明注入没生效（作用域用错了），别空转
                 if (scope.getBinding(identifier) != null) throw e
@@ -117,17 +117,6 @@ class XbsRhinoJsRuntime(
         else -> XbsJsResult.Value(value)
     }
 
-    /** 规则引用了浏览器才有的全局对象时，给出 M2 逃生通道需要的理由。 */
-    private fun webOnlyMissingName(message: String?): String? {
-        if (message.isNullOrBlank()) return null
-        val firstLine = message.lineSequence().firstOrNull().orEmpty()
-        return WEB_ONLY_NAMES.firstOrNull { name ->
-            firstLine.contains("\"$name\" is not defined") ||
-                firstLine.contains("Can't find variable: $name") ||
-                firstLine.endsWith("$name is not defined.")
-        }
-    }
-
     private companion object {
         /** 与 iOS 对齐：`remainingRetries = 4`。 */
         const val MAX_IDENTIFIER_RETRIES = 4
@@ -136,14 +125,5 @@ class XbsRhinoJsRuntime(
         const val TOOL_KEY = "nativeTool"
 
         val JS_IDENTIFIER = Regex("""^[A-Za-z_$][A-Za-z0-9_$]*$""")
-
-        /**
-         * 只有真正依赖浏览器/网络的全局对象才交给 WebView。
-         * 不要往这里加普通函数名（如 `parseInt`）—— 那会把语法 bug 伪装成"慢路径"。
-         */
-        val WEB_ONLY_NAMES = listOf(
-            "document", "window", "fetch", "XMLHttpRequest", "DOMParser",
-            "localStorage", "sessionStorage", "navigator", "location", "jQuery",
-        )
     }
 }
