@@ -2,7 +2,7 @@ package io.legado.app.model.xbs.action
 
 import android.content.Context
 import io.legado.app.constant.AppLog
-import io.legado.app.help.http.cookieJarHeader
+import io.legado.app.help.http.CookieManager.cookieJarHeader
 import io.legado.app.help.http.okHttpClient
 import io.legado.app.model.xbs.contract.XbsHostEnv
 import io.legado.app.model.xbs.contract.XbsKernelExecuting
