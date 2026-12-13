@@ -1,8 +1,10 @@
-package io.legado.app.model.xbs
+package io.legado.app.help.xbs
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.charset.StandardCharsets
 
@@ -54,11 +56,21 @@ class XbsCodecTest {
 
     @Test
     fun `非法容器必须抛异常而不是返回半截数据`() {
-        assertThrows(IllegalArgumentException::class.java) { XbsCodec.decode(ByteArray(4)) }
-        assertThrows(IllegalArgumentException::class.java) { XbsCodec.decode(ByteArray(10)) }
+        assertThrows(XbsFormatException::class.java) { XbsCodec.decode(ByteArray(4)) }
+        assertThrows(XbsFormatException::class.java) { XbsCodec.decode(ByteArray(10)) }
         // 长度合法但内容被篡改，尾部长度字段校验必然失败
         val broken = hex("29cf8241b789597e56f241850fbd4b0b4a7e8d81881be5745c887f38a27c3171")
-        assertThrows(IllegalArgumentException::class.java) { XbsCodec.decode(broken) }
+        assertThrows(XbsFormatException::class.java) { XbsCodec.decode(broken) }
+    }
+
+    @Test
+    fun `识别 xbs 时不把普通文本误判成容器`() {
+        val json = """{"alias":"t","name":"hello"}""".toByteArray(StandardCharsets.UTF_8)
+        assertTrue(XbsCodec.looksLikeXbs(XbsCodec.encode(json)))
+        // 同样是 32 字节的明文，不能被当成容器
+        assertFalse(XbsCodec.looksLikeXbs(json))
+        assertFalse(XbsCodec.looksLikeXbs(ByteArray(0)))
+        assertFalse(XbsCodec.looksLikeXbs(ByteArray(7)))
     }
 
     private fun hex(text: String): ByteArray {

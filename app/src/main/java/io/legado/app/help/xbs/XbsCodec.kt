@@ -1,4 +1,4 @@
-package io.legado.app.model.xbs
+package io.legado.app.help.xbs
 
 import java.nio.charset.StandardCharsets
 
@@ -10,14 +10,14 @@ import java.nio.charset.StandardCharsets
  * 然后整体按小端 uint32 分组做 XXTEA 加密。
  *
  * 解密时用尾部的长度字段做完整性校验（payloadLen - 3 <= m <= payloadLen），
- * 校验不过一律抛异常，绝不返回半截数据。
+ * 校验不过一律抛 [XbsFormatException]，绝不返回半截数据。
  *
  * 纯 Kotlin、无依赖，移植自 xbs-booksource-workflow/tools/scripts/decode_xbs.py，
  * 黄金测试向量见 XbsCodecTest。
  */
 object XbsCodec {
 
-    /** 固定 16 字节密钥，小端分成 4 个 uint32。 */
+    /** 固定 16 字节密钥，按小端分成 4 个 uint32。 */
     private val KEY = intArrayOf(
         0xE8BC87E5.toInt(),
         0xBBE686A4.toInt(),
@@ -37,11 +37,25 @@ object XbsCodec {
         encode(text.toByteArray(StandardCharsets.UTF_8))
 
     /**
+     * 判断一段字节是不是 `.xbs` 容器。
+     *
+     * `.xbs` **没有魔数**，所以只能靠「能不能解开」来识别：长度合法 + XXTEA 解开后尾部
+     * 长度字段自洽 + 明文首个非空白字节是 `{` 或 `[`。导入侧必须先过这一关再决定走二进制
+     * 还是文本通路，否则 `bufferedReader()` 会把二进制按 UTF-8 解成乱码，数据永久损坏。
+     */
+    fun looksLikeXbs(data: ByteArray): Boolean {
+        if (data.size < MIN_SIZE || data.size % 4 != 0) return false
+        val plain = runCatching { decode(data) }.getOrNull() ?: return false
+        val first = plain.firstOrNull { !isAsciiSpace(it) } ?: return false
+        return first == '{'.code.toByte() || first == '['.code.toByte()
+    }
+
+    /**
      * .xbs 字节流 -> 明文 JSON 字节。
      */
     fun decode(data: ByteArray): ByteArray {
         if (data.size < MIN_SIZE || data.size % 4 != 0) {
-            throw IllegalArgumentException("不是合法的 XBS 容器：长度 ${data.size}")
+            throw XbsFormatException("不是合法的 XBS 容器：长度 ${data.size}")
         }
         val words = bytesToWords(data)
         bteaDecrypt(words)
@@ -50,7 +64,7 @@ object XbsCodec {
         val declared = readUInt32LE(out, payloadLen)
         // 长度字段必须落在「补齐后的长度 - 3」到「补齐后的长度」之间
         if (declared < payloadLen - 3 || declared > payloadLen) {
-            throw IllegalArgumentException(
+            throw XbsFormatException(
                 "XBS 解密校验失败：declared=$declared, payloadLen=$payloadLen"
             )
         }
@@ -71,6 +85,10 @@ object XbsCodec {
         bteaEncrypt(words)
         return wordsToBytes(words, padded.size)
     }
+
+    private fun isAsciiSpace(byte: Byte): Boolean =
+        byte == ' '.code.toByte() || byte == '\n'.code.toByte() ||
+                byte == '\r'.code.toByte() || byte == '\t'.code.toByte()
 
     private fun bteaEncrypt(v: IntArray) {
         val n = v.size
@@ -149,3 +167,6 @@ object XbsCodec {
         data[offset + 3] = (value ushr 24).toByte()
     }
 }
+
+/** `.xbs` 容器格式错误：长度不合法，或解密后尾部长度字段不自洽。 */
+class XbsFormatException(message: String) : IllegalArgumentException(message)
