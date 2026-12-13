@@ -1,11 +1,11 @@
 [
   {
-    "themeName": "红柚白",
+    "themeName": "红笺墨语·纸白",
     "isNightTheme": false,
-    "primaryColor": "#fff5f5f5",
-    "accentColor": "#fff44336",
-    "backgroundColor": "#fffbfbfb",
-    "bottomBackground": "#fff5f5f5"
+    "primaryColor": "#fff7f3ec",
+    "accentColor": "#ffe92c27",
+    "backgroundColor": "#fffbf7f0",
+    "bottomBackground": "#fff7f3ec"
   },
   {
     "themeName": "经典白",

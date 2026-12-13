@@ -11,7 +11,7 @@ plugins {
     alias libs.plugins.kotlin.compose
     alias libs.plugins.room
     alias libs.plugins.ksp
-    alias libs.plugins.google.services
+    // google-services 插件已随 Firebase 一并移除（无数据上报服务）
     id 'com.google.dagger.hilt.android'
 
 }

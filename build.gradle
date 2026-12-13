@@ -21,7 +21,7 @@ plugins {
     alias libs.plugins.kotlin.android apply false
     alias libs.plugins.kotlin.parcelize apply false
     alias libs.plugins.ksp apply false
-    alias libs.plugins.google.services apply false
+    // google-services 插件已随 Firebase 一并移除
     alias libs.plugins.room apply false
     // alias libs.plugins.hilt apply false
     id 'com.google.dagger.hilt.android' version '2.59' apply false
