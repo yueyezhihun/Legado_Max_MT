@@ -233,8 +233,10 @@ class XbsRuleEvaluator(
         val removeHtml = XbsNormalRuleKeys.shouldRemoveHtml(key, section, phase)
         val pieces = hits.mapNotNull { hit ->
             val piece = when {
-                // 属性：取属性值（多命中后面用 \n 连接），空属性直接丢
-                isAttribute -> hit.attribute(path.substringAfterLast('/').removePrefix("@")).orEmpty()
+                // 属性：`//@href` 的命中是 **W3C Attr 节点**，属性节点上没有 `attributes()`
+                // 可查（`XbsHtmlDocument.attributes()` 只对 Element 从 jsoup 取值，Attr 返回空表），
+                // 所以查属性名恒为 null。它的 `text()` 就是属性值本身（iOS 同样取 `element.content`）。
+                isAttribute -> textOf(hit)
 
                 // 正文：必须先从原始 HTML 剥标签（<br>/<p> 才会变成换行），
                 // 再把 `&amp;` 还原成 `&` —— raw 由序列化产出，不还原会破坏媒体地址的查询参数。

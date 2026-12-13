@@ -56,15 +56,17 @@ class XbsContentRuleTest {
     }
 
     @Test
-    fun `attribute path takes attributes and joins multiple hits with newline`() = runBlocking {
+    fun `attribute path takes the attribute value from attribute nodes`() = runBlocking {
+        // `//@href` 的命中是 W3C Attr 节点：它**没有** attributes() 可查（返回空表），
+        // `text()` 才是属性值本身。用 element 假节点（带 attrs 表）测这条会漏掉真 bug。
         val root = FakeNode(
             rawText = "",
             hits = mapOf(
                 "//@href" to listOf(
-                    FakeNode(rawText = "a", attrs = mapOf("href" to "a")),
-                    FakeNode(rawText = "b", attrs = mapOf("href" to "b")),
-                    // 没有 href 的命中必须被丢掉，不能变成空串占位
-                    FakeNode(rawText = "c", attrs = emptyMap()),
+                    FakeNode(rawText = "a"),
+                    FakeNode(rawText = "b"),
+                    // 空属性值的命中必须被丢掉，不能变成空串占位
+                    FakeNode(rawText = ""),
                 ),
             ),
         )
@@ -72,6 +74,18 @@ class XbsContentRuleTest {
 
         assertEquals(
             "a\nb",
+            evaluator().evaluateField(root, root, "url", section, params(), XbsParsePhase.Parse1),
+        )
+    }
+
+    @Test
+    fun `single attribute node yields its value not null`() = runBlocking {
+        // 95txt 的 toc/search 全部栽在这：属性节点上按属性名查值恒为 null → url 恒为空
+        val root = FakeNode(rawText = "", hits = mapOf("//@href" to listOf(FakeNode(rawText = "x"))))
+        val section = section(rules = mapOf("url" to "//@href"))
+
+        assertEquals(
+            "x",
             evaluator().evaluateField(root, root, "url", section, params(), XbsParsePhase.Parse1),
         )
     }

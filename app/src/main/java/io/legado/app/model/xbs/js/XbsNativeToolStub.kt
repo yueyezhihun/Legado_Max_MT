@@ -4,32 +4,31 @@ import io.legado.app.model.xbs.contract.XbsNativeToolApi
 import io.legado.app.model.xbs.contract.XbsNode
 
 /**
- * `params.nativeTool` 的占位实现：**24 个 API 全部留到 M3**。
+ * `params.nativeTool` 的**空实现**：M1/M2 期间用它顶住 `params.nativeTool.xxx` 的调用。
+ *
+ * ## 现状（M3 之后）
+ *
+ * 真实现是 [XbsNativeTool]（24 个 API 全部落地），装配时优先用它。
+ * 本类保留给两种场合：
+ * 1. 只跑 JS 逻辑、没有 `XbsHostEnv` 的场合（例如纯引擎冒烟测试）；
+ * 2. 需要一个**明确说「暂未支持」**的替身，让失败原因一眼可见。
  *
  * ## 为什么要留一个"全抛"的类，而不是干脆不注入
  *
- * M1 的验收源（95txt）**0 处使用 nativeTool**，所以主路不需要它。
- * 但 `params.nativeTool` 一旦缺席，脚本里写 `params.nativeTool.log(...)` 会得到
+ * `params.nativeTool` 一旦缺席，脚本里写 `params.nativeTool.log(...)` 会得到
  * `TypeError: Cannot read property "log" from undefined` —— 这条错误看起来像"参数没传对"，
- * 而真相是"这个能力还没实现"。注入一个明确说「暂未支持（M3）」的宿主对象，
- * 让失败的**原因**一眼可见，`.get()` 也能安全短路：（`params.nativeTool?.log` 在
- * 我们这边不会崩，因为对象存在）。
- *
- * ## M3 的落点
- *
- * 23 个是 JDK 直出（`java.util.Base64` / `MessageDigest` / `Cipher` / `java.util.zip`），
- * 只需要 [io.legado.app.model.xbs.contract.XbsHostEnv] 提供日志、KV、沙箱根与 Cookie 分区。
- * 唯一的硬骨头是 `unzipFileWithPassword`（已批：返回 `null` + 运行报告记一条，真实现排 P3-4）。
+ * 而真相是"这个能力还没实现"。注入一个明确报错的宿主对象，`.get()` 也能安全短路
+ * （`params.nativeTool?.log` 在我们这边不会崩，因为对象存在）。
  *
  * ## 一条安全约定
  *
- * 本类（以及 M3 的真实现）只允许通过
+ * 本类（以及任何 nativeTool 实现）只允许通过
  * `RhinoClassShutter.withHostObjectClassAccess(实现类::class.java) { … }` 暴露给脚本
  * （见 [XbsRhinoScope]）。**任何情况下都不要**把实现类加进
  * `RhinoClassShutter.bookSourceDirectClassImports` —— 那是所有存量 JS 书源的公共白名单。
  */
 class XbsNativeToolStub(
-    private val reason: String = "暂未支持（nativeTool 排 M3）",
+    private val reason: String = "暂未支持（未注入 XbsHostEnv，用 XbsNativeToolStub 顶替）",
 ) : XbsNativeToolApi {
 
     private fun unsupported(name: String): Nothing =

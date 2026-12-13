@@ -1,8 +1,5 @@
 package io.legado.app.model.xbs.js
 
-import com.google.gson.GsonBuilder
-import com.google.gson.JsonElement
-import com.google.gson.JsonParser
 import com.script.ScriptBindings
 import io.legado.app.model.xbs.contract.XbsNode
 import org.htmlunit.corejs.javascript.Context
@@ -51,6 +48,17 @@ class XbsJsBridgeException(message: String) : IllegalStateException(message)
 internal class XbsJsValueMaterializer(
     private val scope: ScriptBindings,
     private val evalScript: (String) -> Any?,
+    /**
+     * 节点 → JS 侧只读视图（[XbsJsNodeObject]）。
+     *
+     * [XbsRhinoJsRuntime] 求值时总会传入真正的工厂；默认值只服务直接 new 本类的调用方
+     * （例如单独测物化逻辑），那时给一条可读硬错误，而不是把节点悄悄变成空串。
+     */
+    private val nodeToJs: (XbsNode) -> Any? = {
+        throw XbsJsBridgeException(
+            "@js 的 result 实参是节点（${it.javaClass.simpleName}），但本实例没有注入节点视图工厂"
+        )
+    },
 ) {
 
     companion object {
@@ -58,10 +66,6 @@ internal class XbsJsValueMaterializer(
         private const val TEMP_KEY = "__xbs_json"
 
         private const val EMPTY_OBJECT = "{}"
-
-        private val compactGson = GsonBuilder()
-            .disableHtmlEscaping()
-            .create()
     }
 
     // ---------------------------------------------------------------- Kotlin → JS
@@ -99,14 +103,13 @@ internal class XbsJsValueMaterializer(
     /**
      * 任意 Kotlin 值 → JS 值（`result` 实参用）。
      *
-     * @throws XbsJsBridgeException 值需要当前实现还没有的能力（如节点注入）或无法序列化时。
+     * @throws XbsJsBridgeException 值无法序列化、且运行时没提供节点视图工厂时。
      *   刻意**不**转成 `Unsupported`：那会把「数据形状超出实现」误报成「这条规则要用浏览器」。
      */
     fun valueToJs(value: Any?): Any? = when (value) {
         null -> null
-        is XbsNode -> throw XbsJsBridgeException(
-            "@js 的 result 实参是节点（${value.javaClass.simpleName}）：节点注入要等 M3，不能当空字符串静默降级"
-        )
+        // M3：节点走只读视图（只有 iOS 那 5 个方法），不是什么都能调、也不会变成空串
+        is XbsNode -> nodeToJs(value)
 
         is Boolean, is String -> value
         is ByteArray -> value
@@ -139,44 +142,14 @@ internal class XbsJsValueMaterializer(
 
     // ---------------------------------------------------------------- JSON 文本 <-> Kotlin
 
-    /** Kotlin 值 → JSON 文本；失败返回 `null`（调用方决定是否当错误处理）。 */
-    fun toJson(value: Any?): String? = runCatching { compactGson.toJson(value) }.getOrNull()
+    /**
+     * Kotlin 值 → JSON 文本；失败返回 `null`（调用方决定是否当错误处理）。
+     *
+     * 实现在 [XbsJsJson]：`nativeTool.setCache` 也要用同一份，否则「存进去的形状」
+     * 与「读出来的形状」会各说各话。
+     */
+    fun toJson(value: Any?): String? = XbsJsJson.toJson(value)
 
     /** JSON 文本 → Kotlin 值（`Map`/`List`/`String`/`Boolean`/`Int`|`Long`|`Double`/`null`）。 */
-    fun fromJson(jsonText: String?): Any? {
-        if (jsonText.isNullOrBlank() || jsonText == "null") return null
-        val element = runCatching { JsonParser.parseString(jsonText) }.getOrNull() ?: return null
-        return fromJsonElement(element)
-    }
-
-    private fun fromJsonElement(element: JsonElement): Any? = when {
-        element.isJsonNull -> null
-        element.isJsonObject -> LinkedHashMap<String, Any?>(element.asJsonObject.size()).also { map ->
-            element.asJsonObject.entrySet().forEach { (key, value) -> map[key] = fromJsonElement(value) }
-        }
-
-        element.isJsonArray -> ArrayList<Any?>(element.asJsonArray.size()).also { list ->
-            element.asJsonArray.forEach { list.add(fromJsonElement(it)) }
-        }
-
-        element.isJsonPrimitive -> element.asJsonPrimitive.let { primitive ->
-            when {
-                primitive.isBoolean -> primitive.asBoolean
-                primitive.isNumber -> {
-                    // 整数给 Int/Long（`parseInt(params.pageIndex || 1, 10)` 之类更贴合），小数给 Double
-                    val text = primitive.asString
-                    val asLong = text.toLongOrNull()
-                    when {
-                        asLong == null -> primitive.asDouble
-                        asLong in Int.MIN_VALUE..Int.MAX_VALUE -> asLong.toInt()
-                        else -> asLong
-                    }
-                }
-
-                else -> primitive.asString
-            }
-        }
-
-        else -> null
-    }
+    fun fromJson(jsonText: String?): Any? = XbsJsJson.fromJson(jsonText)
 }

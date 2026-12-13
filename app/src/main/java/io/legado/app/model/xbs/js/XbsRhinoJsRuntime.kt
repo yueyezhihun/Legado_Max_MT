@@ -36,7 +36,7 @@ import org.htmlunit.corejs.javascript.Scriptable
  */
 class XbsRhinoJsRuntime(
     private val sourceKey: String = "xbs",
-    /** M3 才注入；M1 为 `null`（95txt 等验收源 0 处 nativeTool）。 */
+    /** `params.nativeTool` 的实现（[XbsNativeTool]）；为 `null` 时脚本里没有这个键。 */
     private val nativeTool: XbsNativeToolApi? = null,
 ) : XbsJsRuntime {
 
@@ -52,7 +52,14 @@ class XbsRhinoJsRuntime(
             // 没有注入宿主对象时**不**放宽 ClassShutter —— 一张没有使用者的通行证只会变成后门
             hostObjectClass = nativeTool?.javaClass,
         )
-        val materializer = XbsJsValueMaterializer(scope.bindings, scope::eval)
+        // 宿主能力需要当前作用域（`XPathParserWithSource` 要造真 JS 数组），每次求值前重新绑定
+        (nativeTool as? XbsJsScopeAware)?.attachJsScope(scope.bindings, scope::eval)
+        val materializer = XbsJsValueMaterializer(
+            scope = scope.bindings,
+            evalScript = scope::eval,
+            // M3：节点以只读视图交给脚本（只有 iOS 那 5 个方法），不再走"抛异常"的默认实现
+            nodeToJs = { node -> XbsJsNodeObject(node, scope.bindings, scope::eval) },
+        )
         return try {
             materialize(scope, materializer, params)
             evaluate(scope, materializer, functionName, body)

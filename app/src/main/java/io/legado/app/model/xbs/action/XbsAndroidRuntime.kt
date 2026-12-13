@@ -9,6 +9,7 @@ import io.legado.app.model.xbs.contract.XbsHostEnv
 import io.legado.app.model.xbs.contract.XbsKernelExecuting
 import io.legado.app.model.xbs.contract.XbsRequestChannel
 import io.legado.app.model.xbs.js.XbsJsRequestInfoEvaluator
+import io.legado.app.model.xbs.js.XbsNativeTool
 import io.legado.app.model.xbs.js.XbsRhinoJsRuntime
 import io.legado.app.model.xbs.net.XbsHttpClientProvider
 import io.legado.app.model.xbs.net.XbsResponseProcessor
@@ -142,13 +143,22 @@ class XbsAndroidHttpClients : XbsHttpClientProvider {
  */
 object XbsKernelProvider {
 
+    /** 内核侧 KV / Cookie 分区键。单用户单实例，用一个常量分区即可。 */
+    private const val XBS_SOURCE_KEY = "xbs"
+
     private val selectorExecutor by lazy { XbsSelectorExecutorImpl.Default }
 
     private val hostEnv by lazy { XbsAndroidHostEnv() }
 
     private val httpClients by lazy { XbsAndroidHttpClients() }
 
-    private val jsRuntime by lazy { XbsRhinoJsRuntime() }
+    private val jsRuntime by lazy {
+        XbsRhinoJsRuntime(
+            // nativeTool 的 Cookie / 沙箱 / KV 全部落到同一个 hostEnv，
+            // 换成第二个实例就会出现「脚本读到的 Cookie 与请求链路用的不是一份」。
+            nativeTool = XbsNativeTool(hostEnv, XBS_SOURCE_KEY, selectorExecutor),
+        )
+    }
 
     /** [XbsKernelExecuting] 的唯一实例。装配顺序自下而上：宿主 → 网络 → 解析 → 规则 → 动作。 */
     val kernel: XbsKernelExecuting by lazy {

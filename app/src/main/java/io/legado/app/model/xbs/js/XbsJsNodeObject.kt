@@ -2,6 +2,7 @@ package io.legado.app.model.xbs.js
 
 import io.legado.app.model.xbs.contract.XbsDocument
 import io.legado.app.model.xbs.contract.XbsNode
+import org.htmlunit.corejs.javascript.Context
 import org.htmlunit.corejs.javascript.LambdaFunction
 import org.htmlunit.corejs.javascript.NativeObject
 import org.htmlunit.corejs.javascript.Scriptable
@@ -46,7 +47,14 @@ internal class XbsJsNodeObject(
     private val isRoot: Boolean = node is XbsDocument
 
     init {
-        install()
+        // `LambdaFunction` 的构造可能要问当前 Context（引擎内部会用它挂原型链），
+        // 而本对象也可能在"没有 JS 栈"的时候被造出来（`result` 实参物化），所以显式进一次。
+        Context.enter()
+        try {
+            install()
+        } finally {
+            Context.exit()
+        }
     }
 
     /**
@@ -74,7 +82,13 @@ internal class XbsJsNodeObject(
         )
         put(
             "attributes", this,
-            LambdaFunction(scope, "attributes", 0) { _, _, _, _ -> attributes() },
+            LambdaFunction(scope, "attributes", 0) { _, _, _, _ ->
+                // 包成真 JS 对象（iOS 那边是 NSDictionary）：`attrs.href`、`attrs['href']`、
+                // `JSON.stringify(attrs)` 三种写法都必须成立，不能只靠 Java Map 包装凑合
+                val result = NativeObject()
+                attributes().forEach { (key, value) -> result.put(key, result, value) }
+                result
+            },
         )
         put(
             "queryWithXPath", this,

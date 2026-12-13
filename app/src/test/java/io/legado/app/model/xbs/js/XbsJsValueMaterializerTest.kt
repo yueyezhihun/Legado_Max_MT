@@ -17,8 +17,9 @@ import org.junit.Test
  * 这些写法在 Legado 现成的 Java 对象注入下会静默失效，而失败表现是「搜不到书」——
  * 没有这条测试，改坏了也没人发现。
  *
- * 最后一条 [javaMapControlGroup] 是**对照组**：证明「属性读能用」但与「结构完整」是两回事，
- * 也说明为什么这里不沿用 `Context.javaToJS(map)`。
+ * 最后一条 [javaMapControlGroup] 是**对照组**（现状特征化，见 §10.7-4）：
+ * Java 包装的属性读与 stringify 实测都可用，但 `typeof`/`===`/解构的语义由 ECMAScript 保证，
+ * 这才是走 `JSON.parse` 的理由。
  */
 class XbsJsValueMaterializerTest {
 
@@ -82,18 +83,30 @@ class XbsJsValueMaterializerTest {
         Assert.assertEquals(keyword, eval("return params.keyWord;", params))
     }
 
-    /** `result` 是节点时必须抛可读异常（M1 还没做节点注入），不许静默当空串。 */
+    /**
+     * `result` 是节点时注入**只读视图**（M3）。
+     *
+     * 与 `XbsJsNodeAndNativeToolTest` 的分工：那边测「只有那 5 个方法与根文档提示串」，
+     * 这里只测**参数物化这一侧**的接线 —— `result` 这个绑定不再抛异常、也不再变成空串。
+     */
     @Test
-    fun nodeResultThrowsReadableError() {
+    fun nodeResultIsInjectedAsReadOnlyView() {
+        val value = eval("return result.content();", XbsJsParams(configJson, "{}", FakeNode("x")))
+        Assert.assertEquals("x", value)
+        // 视图里没有的入口必须报错（不许静默返回空串）
         val error = try {
-            runBlocking { runtime.evalRule("ruleA", "return result.text();", XbsJsParams(configJson, "{}", FakeNode("x"))) }
+            runBlocking {
+                runtime.evalRule("ruleA", "return result.text();", XbsJsParams(configJson, "{}", FakeNode("x")))
+            }
             null
-        } catch (e: XbsJsBridgeException) {
+        } catch (e: com.script.ScriptException) {
             e
         }
-        Assert.assertNotNull("应抛出 XbsJsBridgeException", error)
-        val message = error!!.message.orEmpty()
-        Assert.assertTrue("消息要能看出是节点问题：$message", message.contains("节点"))
+        Assert.assertNotNull("node.text() 不存在，必须抛错", error)
+        Assert.assertTrue(
+            "错误消息要能看出缺什么：${error!!.message}",
+            error.message.orEmpty().contains("text"),
+        )
     }
 
     // ── 真实语料的其余写法 ────────────────────────────────────────────
@@ -178,7 +191,7 @@ class XbsJsValueMaterializerTest {
         )
     }
 
-    /** 只为验证「节点不能静默降级成空串」用的最小节点。 */
+    /** 最小节点：验证节点视图的接线（`content()←text()`）。 */
     private class FakeNode(private val textValue: String) : XbsNode {
         override fun text(): String = textValue
         override fun raw(): String = "<p>$textValue</p>"
