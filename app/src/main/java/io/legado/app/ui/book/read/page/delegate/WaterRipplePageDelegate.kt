@@ -24,11 +24,15 @@ import kotlin.math.hypot
  * 波前一串宽度递增、alpha 递减的描边圆环 + 波后两圈余波，让硬裁圆的边缘看起来像水纹，
  * 这也是低版本 Canvas 路径的全部代价（一条 clipPath + 若干 drawCircle，无离屏层）。
  *
- * API 31+（S）优先走 [RippleShaderRenderer]：`RuntimeShader`（AGSL）整流一张全屏，把两张页
+ * API 33+（TIRAMISU）优先走 [RippleShaderRenderer]：`RuntimeShader`（AGSL）整流一张全屏，把两张页
  * 位图当 `uniform shader` 采样，波前附近做径向折射位移 + 高光，观感比 Canvas 版更接近 mtsk 的
  * `CAShapeLayer` 同心环。AGSL 编译/采样有任何异常都会**永久回退**到 Canvas 路径（`shaderDisabled`），
- * 不会每帧重试，也不会闪退。若线上发现 API 31+ 画面异常，把 [USE_RUNTIME_SHADER] 置 false 即可全局
+ * 不会每帧重试，也不会闪退。若线上发现 API 33+ 画面异常，把 [USE_RUNTIME_SHADER] 置 false 即可全局
  * 退回 Canvas 路径，两条路径都完整可用。
+ *
+ * 注意门槛是 **API 33 而不是 31**：`RuntimeShader` 类本身是 API 31 加的，但
+ * `setInputShader` / `setFloatUniform` 是 API 33 才有的（API 31/32 上只能 `setInputBuffer`），
+ * 这里的 shader 需要把两张页位图当采样器传进去，所以实际最低门槛是 33。
  *
  * ## 性能约束（改这个类之前先读）
  * - **动画期间只用两张已渲染的页位图合成**，不碰 `PageView`：不重新测量、不重排正文，
@@ -46,7 +50,7 @@ import kotlin.math.hypot
  *    snackbar、不出动画。
  * 2. 关键帧：把 [AnimDurationForDebugMs] 改成 `3000` 编译一份并录屏，逐帧确认圆心、扩散方向、
  *    波前环形高光都对，且正文不跳动；再切一次「上一页」，确认反向也是从中心扩散（不是反转的顺序）。
- * 3. 两种实现都要验：API 31+ 机器覆盖 shader 路径；API 23~30（或把 [USE_RUNTIME_SHADER] 置 false）
+ * 3. 两种实现都要验：API 33+ 机器覆盖 shader 路径；API 23~30（或把 [USE_RUNTIME_SHADER] 置 false）
  *    覆盖 Canvas 路径，两者观感和时长应一致，不允许一条能跑一条黑屏。
  * 4. 掉帧：`adb shell dumpsys gfxinfo <包名> reset` → 翻 50 页 → `dumpsys gfxinfo`，
  *    看 `Janky frames`（目标 < 5%）与 `95th percentile`（目标 < 16ms）；再用
@@ -76,7 +80,7 @@ class WaterRipplePageDelegate(readView: ReadView) : HorizontalPageDelegate(readV
     private var ringGap = 0f
     private var ringStroke = 0f
 
-    /** API 31+ 的 AGSL 渲染器，类型故意放宽成 Any，避免 minSdk 23 下的类型/lint 问题 */
+    /** API 33+ 的 AGSL 渲染器，类型故意放宽成 Any，避免 minSdk 23 下的类型/lint 问题 */
     private var shaderRenderer: Any? = null
 
     /** shader 路径一旦失败就永久关闭，不在每帧重试 */
@@ -158,7 +162,7 @@ class WaterRipplePageDelegate(readView: ReadView) : HorizontalPageDelegate(readV
         val cx = viewWidth * 0.5f
         val cy = viewHeight * 0.5f
         val radius = eased * maxRadius
-        if (USE_RUNTIME_SHADER && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        if (USE_RUNTIME_SHADER && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (!shaderDisabled && drawWithShader(canvas, cx, cy, radius)) return
         }
         drawWithCanvas(canvas, cx, cy, radius)
@@ -175,7 +179,7 @@ class WaterRipplePageDelegate(readView: ReadView) : HorizontalPageDelegate(readV
     }
 
     /**
-     * Canvas 路径（所有版本都可用，也是 API 31+ 的兜底）：
+     * Canvas 路径（所有版本都可用，也是低版本的兜底）：
      * 当前页打底 → 波前柔光环 → 圆内换目标页 → 波后余波。
      */
     private fun drawWithCanvas(canvas: Canvas, cx: Float, cy: Float, radius: Float) {
@@ -214,11 +218,11 @@ class WaterRipplePageDelegate(readView: ReadView) : HorizontalPageDelegate(readV
     }
 
     /**
-     * API 31+ 的 AGSL 路径。返回 true 表示已经画完；返回 false 表示本帧走 Canvas 路径。
+     * API 33+ 的 AGSL 路径。返回 true 表示已经画完；返回 false 表示本帧走 Canvas 路径。
      * 任何异常都会被就地咽掉并永久关闭 shader 路径：RuntimeShader 的编译失败是设备相关的，
      * 不能让它把翻页卡成 crash 循环。
      */
-    @RequiresApi(Build.VERSION_CODES.S)
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     private fun drawWithShader(canvas: Canvas, cx: Float, cy: Float, radius: Float): Boolean {
         val curr = curBitmap ?: return false
         val target = targetBitmap ?: return false
@@ -255,7 +259,7 @@ class WaterRipplePageDelegate(readView: ReadView) : HorizontalPageDelegate(readV
      * AGSL 涟漪：两张位图各自采样后按「圆内取目标页」混合，波前附近沿径向做轻微折射位移，
      * 波前再加一圈高光；`radius` 在进度 1 时覆盖全屏，所以最后一帧直接是完整目标页。
      */
-    @RequiresApi(Build.VERSION_CODES.S)
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     private class RippleShaderRenderer {
 
         private var shader: RuntimeShader? = null
@@ -298,7 +302,7 @@ class WaterRipplePageDelegate(readView: ReadView) : HorizontalPageDelegate(readV
     companion object {
         private const val TAG = "AppTag.WaterRipplePageDelegate"
 
-        /** API 31+ 是否启用 AGSL 路径；线上一旦发现该路径画面异常，置 false 即全量回退 Canvas */
+        /** API 33+ 是否启用 AGSL 路径；线上一旦发现该路径画面异常，置 false 即全量回退 Canvas */
         private const val USE_RUNTIME_SHADER = true
 
         /** 仅调试用：改成 3000 可把动画放慢到 3s 便于肉眼确认关键帧，提交前必须改回 0 */
