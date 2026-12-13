@@ -37,8 +37,11 @@ interface XbsSection {
     /**
      * 注入给 `@js` 的 `config.httpHeaders`（**整体覆盖，不合并**，见 [XbsRequestSpec]）。
      *
-     * 取值链与 [XbsRequestSpec] 一致：`requestInfo` 返回的字典 > 动作段 > `moreKeys` > 源根，
-     * 取第一个有值的。**不要 merge 两级** —— iOS 明确写了「整体覆盖」，
+     * 取值链与 [XbsRequestSpec] 一致：`requestInfo` 返回的字典 > 动作段 > `moreKeys` > 源根。
+     * **判据是「键存不存在」，不是「取到的字典空不空」**（`Request/XBSRequestBuilder.swift:44-50`
+     * 的 `if config.setting("httpHeaders") == nil`）：动作段声明 `"httpHeaders": {}` 就是
+     * 「我这个动作不要任何请求头」，此时**不得**回落源根。
+     * **不要 merge 两级** —— iOS 明确写了「整体覆盖」，
      * 书源要叠加顶层请求头时会自己在脚本里读 `config.httpHeaders`（语料 1447 处）。
      *
      * 两处（注入给 JS 的 `config`、以及最终 [XbsRequestSpec]）必须用同一条链，

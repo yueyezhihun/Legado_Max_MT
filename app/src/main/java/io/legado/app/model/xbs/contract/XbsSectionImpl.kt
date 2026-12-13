@@ -38,10 +38,21 @@ internal class XbsSectionImpl(
 
     override fun rootRule(key: String): String? = stringOf(rootSection, key)
 
-    override fun httpHeaders(): Map<String, String> =
-        headersOf(actionSection)
-            .ifEmpty { headersOf(moreKeysConfig() ?: EMPTY) }
-            .ifEmpty { headersOf(rootSection) }
+    /**
+     * 请求头：**动作段写了就整份采用**（写空对象也算写了），否则回落 `moreKeys`、再回落源根。
+     *
+     * 判据是「键存不存在」，不是「取到的字典空不空」—— iOS 就是这么写的
+     * （`Request/XBSRequestBuilder.swift:44-50` 的 `if config.setting("httpHeaders") == nil`）。
+     * 差别在空字典这一种输入上：动作段声明 `"httpHeaders": {}` 时，
+     * 按「取第一个有值的」会继续回落源根、把源根那份头带进去；
+     * 按「键存在即采用」则得到一个空头字典。前者会让个别站点拿到不该有的 Referer。
+     */
+    override fun httpHeaders(): Map<String, String> {
+        if (actionSection.has(XbsTopKeys.HTTP_HEADERS)) return headersOf(actionSection)
+        val moreKeys = moreKeysConfig()
+        if (moreKeys != null && moreKeys.has(XbsTopKeys.HTTP_HEADERS)) return headersOf(moreKeys)
+        return headersOf(rootSection)
+    }
 
     override fun requestInfoRule(): String? =
         stringOf(actionSection, XbsTopKeys.REQUEST_INFO)
