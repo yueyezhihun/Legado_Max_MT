@@ -62,9 +62,14 @@ jobs:
           mkdir -p "$RUNNER_TEMP/errrepo" && cd "$RUNNER_TEMP/errrepo"
           git init -q
           {
-            echo "=== 失败用例（surefire xml 摘录）==="
-            grep -h -A 14 "<failure" "$GITHUB_WORKSPACE"/app/build/test-results/testAppMaxDebugUnitTest/*.xml 2>/dev/null | head -160 \
+            echo "=== 失败用例全量清单（一条不落）==="
+            # 之前用 `grep -A14 <failure | head -160` 摘录：失败一多就被截断，只看得到前几条，
+            # 剩下的错误「看不见」于是被当成通过。这里逐条列出 用例名 :: 首行消息。
+            awk '/<testcase/ { if ($0 !~ /\/>/) { if (match($0, /name="[^"]*"/)) tc = substr($0, RSTART + 6, RLENGTH - 7) } else tc = "" }
+                 /<(failure|error)/ && tc != "" { if (match($0, /message="[^"]*"/)) m = substr($0, RSTART + 9, RLENGTH - 10); print tc " :: " substr(m, 1, 200); tc = "" }' \
+              "$GITHUB_WORKSPACE"/app/build/test-results/testAppMaxDebugUnitTest/*.xml 2>/dev/null \
               || echo "(未找到 test-results，可能是构建期失败)"
+            echo
             echo
             echo "=== gradle 输出里的错误行 ==="
             grep -n -E "FAILED|error:|e: |What went wrong|Caused by" "$LOG" | tail -60 || true

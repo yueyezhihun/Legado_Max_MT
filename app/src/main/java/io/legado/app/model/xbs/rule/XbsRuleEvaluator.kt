@@ -127,13 +127,27 @@ class XbsRuleEvaluator(
     }
 
     /**
+     * 把求值结果转成文本。
+     *
+     * **不能直接用 [XbsSlashJsonPath.asText]**：DOM 轨的路径结果可能是 `XbsNode` 或其列表，
+     * `asText` 走到 `else` 分支会打印成 `Foo$fakeNode$1@1a2b3c` —— 正确结果是它的 `text()`。
+     * 页面规则里 `//div||@replace:\s` 这种写法极多，错了就是整列书名变成对象地址。
+     */
+    private fun textOf(value: Any?): String = when (value) {
+        null -> ""
+        is XbsNode -> value.text()
+        is List<*> -> value.joinToString("\n") { textOf(it) }
+        else -> XbsSlashJsonPath.asText(value)
+    }
+
+    /**
      * 字符串管道。
      *
      * 三种形状：`替换内容@replace:目标正则`、`目标正则`（删除匹配）、`…%@result…`（拼接）。
      * 正则替换大小写不敏感（规格 `NSRegularExpressionCaseInsensitive`）。
      */
     private fun applyReplace(previous: Any?, expr: String): Any? {
-        val text = XbsSlashJsonPath.asText(previous)
+        val text = textOf(previous)
         val inner = expr.indexOf(REPLACE_TOKEN)
         if (inner >= 0) {
             val replacement = expr.substring(0, inner)
@@ -172,7 +186,7 @@ class XbsRuleEvaluator(
         if (previous == null || !expr.contains(RESULT_TOKEN)) {
             expr
         } else {
-            expr.replace(RESULT_TOKEN, XbsSlashJsonPath.asText(previous))
+            expr.replace(RESULT_TOKEN, textOf(previous))
         }
 
     private fun replaceIgnoreCase(text: String, pattern: String, replacement: String): String {

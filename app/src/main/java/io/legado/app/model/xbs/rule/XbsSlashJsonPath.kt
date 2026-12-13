@@ -1,5 +1,6 @@
 package io.legado.app.model.xbs.rule
 
+import com.google.gson.JsonArray
 import com.google.gson.JsonElement
 import com.google.gson.JsonPrimitive
 
@@ -104,14 +105,26 @@ object XbsSlashJsonPath {
         else -> null
     }
 
+    /**
+     * 取数组下标。**必须同时认 `JsonArray` 和 `List`**。
+     *
+     * Gson 的 `JsonArray` 只实现 `Iterable`，不实现 `java.util.List`（`JsonObject` 才实现 `Map`）。
+     * 只写 `node as? List<*>` 会让所有 `items[1]` 这类下标在 JSON 文档上一律落空 ——
+     * 表现是搜索结果整列变空，而两侧都不报错，最难查。
+     */
     private fun childByIndex(node: Any?, index: Int): Any? {
-        val list = node as? List<*> ?: return null
-        if (list.isEmpty()) return null
+        val size = when (node) {
+            is JsonArray -> node.size()
+            is List<*> -> node.size
+            else -> return null
+        }
+        if (size == 0) return null
         val position = when {
             index > 0 -> index - 1          // 1-based，核心差异点
-            index < 0 -> list.size + index  // 负数倒序
+            index < 0 -> size + index       // 负数倒序
             else -> 0                       // [0] 视同越界，回落首元素
         }
-        return if (position in list.indices) list[position] else list[0]
+        val at = if (position in 0 until size) position else 0
+        return if (node is JsonArray) node.get(at) else (node as List<*>)[at]
     }
 }
