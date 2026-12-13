@@ -53,8 +53,8 @@ class XbsBookSourceMapperTest {
         assertEquals(0, source.weight)
         assertEquals(raw, source.xbsRaw)
         assertTrue(source.isXbsSource())
-        assertTrue(source.bookSourceComment.contains("站点名-v1"))
-        assertTrue(source.bookSourceComment.contains("miniAppVersion=1.0.0"))
+        assertTrue(source.bookSourceComment.orEmpty().contains("站点名-v1"))
+        assertTrue(source.bookSourceComment.orEmpty().contains("miniAppVersion=1.0.0"))
     }
 
     @Test
