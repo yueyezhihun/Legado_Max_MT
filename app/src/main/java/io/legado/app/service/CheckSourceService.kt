@@ -21,6 +21,7 @@ import io.legado.app.exception.TocEmptyException
 import io.legado.app.help.IntentData
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.source.exploreKinds
+import io.legado.app.help.xbs.isXbsSource
 import io.legado.app.model.CheckSource
 import io.legado.app.model.CheckSourceResultEvent
 import io.legado.app.model.Debug
@@ -108,14 +109,31 @@ class CheckSourceService : BaseService() {
             return
         }
         checkJob = lifecycleScope.launch(searchCoroutine) {
+            // XBS 源在 P1 只能入库、不能执行：它们一条规则都没有，跑校验必然被误判成
+            // 「域名失效 / 搜索失效」并把脏分组写回数据库，属于不可逆污染。
+            // 先挑出要跳过的（只留主键，不把整包 xbsRaw 长期挂在内存里），再走原来的懒加载校验流程。
+            // 跳过多少个要明确告诉用户，不许静默吞掉。
+            val skippedUrls = ids.mapNotNull { origin ->
+                appDb.bookSourceDao.getBookSource(origin)
+                    ?.takeIf { it.isXbsSource() }
+                    ?.bookSourceUrl
+            }.toHashSet()
+            if (skippedUrls.isNotEmpty()) {
+                toastOnUi("已跳过 ${skippedUrls.size} 个 XBS 书源（需要执行内核，暂不校验）")
+            }
+            if (ids.isNotEmpty() && ids.all { it in skippedUrls }) {
+                stopSelf()
+                return@launch
+            }
             flow {
                 for (origin in ids) {
+                    if (origin in skippedUrls) continue
                     appDb.bookSourceDao.getBookSource(origin)?.let {
                         emit(it)
                     }
                 }
             }.onStart {
-                originSize = ids.size
+                originSize = ids.size - skippedUrls.size
                 finishCount = 0
                 notificationMsg = getString(R.string.progress_show, "", 0, originSize)
                 upNotification()

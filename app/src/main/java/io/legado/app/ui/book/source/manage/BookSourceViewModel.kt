@@ -9,8 +9,10 @@ import io.legado.app.data.appDb
 import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.BookSourcePart
 import io.legado.app.data.entities.toBookSource
+import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.config.SourceConfig
 import io.legado.app.help.source.SourceHelp
+import io.legado.app.help.xbs.isXbsSource
 import io.legado.app.utils.FileUtils
 import io.legado.app.utils.GSON
 import io.legado.app.utils.cnCompare
@@ -130,11 +132,24 @@ class BookSourceViewModel(application: Application) : BaseViewModel(application)
 
     private fun saveToFile(sources: List<BookSource>, name: String, success: (file: File, name: String) -> Unit) {
         execute {
+            // XBS 源不进「书源交换格式」：它在这个格式里一条规则都没有，导出去只是噪音；
+            // 更要命的是它和真源同主键（bookSourceUrl 不变），带着空规则体被再导入回来时
+            // 会 REPLACE 覆盖真源、把 xbsRaw 一起擦掉——导一次就可能毁掉源。所以整条跳过，
+            // 而不是把 xbsRaw 剔掉留一个"看着像书源"的残废源。
+            // 备份/恢复不受影响：那条路走 Backup，仍是全字段序列化。
+            val exportable = sources.filterNot { it.isXbsSource() }
+            val skippedCount = sources.size - exportable.size
+            if (skippedCount > 0) {
+                context.toastOnUi("已跳过 $skippedCount 个 XBS 书源（该格式不支持，需要执行内核）")
+            }
+            if (exportable.isEmpty()) {
+                throw NoStackTraceException("选中的书源都是 XBS 源，暂不支持导出")
+            }
             val path = "${context.filesDir}/shareBookSource.json"
             FileUtils.delete(path)
             val file = FileUtils.createFileWithReplace(path)
             file.outputStream().buffered().use {
-                GSON.writeToOutputStream(it, sources)
+                GSON.writeToOutputStream(it, exportable)
             }
             file
         }.onSuccess {

@@ -14,6 +14,8 @@ import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.help.http.StrResponse
 import io.legado.app.help.source.exploreInfoMapList
 import io.legado.app.help.source.getBookType
+import io.legado.app.help.xbs.XBS_NEEDS_KERNEL_MESSAGE
+import io.legado.app.help.xbs.isXbsSource
 import io.legado.app.model.Debug
 import io.legado.app.model.jsSource.JsSourceBook
 import io.legado.app.model.jsSource.isJsSource
@@ -55,6 +57,21 @@ import kotlin.coroutines.CoroutineContext
  */
 @Suppress("MemberVisibilityCanBePrivate")
 object WebBook {
+
+    /**
+     * XBS 源在 P1 只入库、不执行：没有执行内核，六个规则字段全都是空的。
+     *
+     * **必须在每个入口的第一条语句调用**，且务必排在 `isJsSource()` 和
+     * `getSearchRule()` / `getExploreRule()` / `getBookInfoRule()` / `getTocRule()` /
+     * `getContentRule()` 这些 getter 之前 —— 那些 getter 在规则为 null 时**会 new 一个
+     * 空规则对象并回写到书源上**，一次调用就把 XBS 源永久污染成「规则为空的普通源」，
+     * 而且脏数据已经进库，不可逆。
+     */
+    private fun requireNotXbsSource(bookSource: BookSource) {
+        if (bookSource.isXbsSource()) {
+            throw NoStackTraceException(XBS_NEEDS_KERNEL_MESSAGE)
+        }
+    }
 
     /**
      * 搜索书籍（异步回调方式）
@@ -104,6 +121,7 @@ object WebBook {
         shouldBreak: ((size: Int) -> Boolean)? = null
     ): ArrayList<SearchBook> {
         FlowLogRecorder.setOperation(bookSource.bookSourceUrl, "搜索")
+        requireNotXbsSource(bookSource)
         // 单文件 JS 书源：脚本抓取，不走规则解析链
         if (bookSource.isJsSource()) {
             return JsSourceBook.searchAwait(bookSource, key, page, filter)
@@ -201,6 +219,7 @@ object WebBook {
         page: Int? = 1,
     ): ArrayList<SearchBook> {
         FlowLogRecorder.setOperation(bookSource.bookSourceUrl, "发现")
+        requireNotXbsSource(bookSource)
         if (bookSource.isJsSource()) {
             return JsSourceBook.exploreAwait(bookSource, url, page)
         }
@@ -294,6 +313,7 @@ object WebBook {
         canReName: Boolean = true,
     ): Book {
         FlowLogRecorder.setOperation(bookSource.bookSourceUrl, "详情")
+        requireNotXbsSource(bookSource)
         if (bookSource.isJsSource()) {
             return JsSourceBook.getBookInfoAwait(bookSource, book, canReName)
         }
@@ -426,6 +446,10 @@ object WebBook {
         isFromBookInfo : Boolean = false
     ): Result<List<BookChapter>> {
         FlowLogRecorder.setOperation(bookSource.bookSourceUrl, "目录")
+        // 返回类型是 Result，用 failure 而不是抛：调用方都按 Result 处理，抛会绕过它们的错误分支
+        if (bookSource.isXbsSource()) {
+            return Result.failure(NoStackTraceException(XBS_NEEDS_KERNEL_MESSAGE))
+        }
         if (bookSource.isJsSource()) {
             return JsSourceBook.getChapterListAwait(bookSource, book)
         }
@@ -521,6 +545,11 @@ object WebBook {
         )
         book.removeAllBookType()
         book.addType(bookSource.getBookType())
+        // XBS 源没有任何规则（详见 [requireNotXbsSource]）。这里返回的是 Flow，
+        // 把异常放进流里而不是当场抛，与下面 JS 分支一样由收集方统一处理。
+        if (bookSource.isXbsSource()) {
+            return flow { throw NoStackTraceException(XBS_NEEDS_KERNEL_MESSAGE) }
+        }
         // JS 源目录一次性返回，包装成单次发射的 Flow，复用上层的增量保存/字段回填逻辑
         if (bookSource.isJsSource()) {
             return flow {
@@ -668,6 +697,7 @@ object WebBook {
         needSave: Boolean = true
     ): String {
         FlowLogRecorder.setOperation(bookSource.bookSourceUrl, "正文")
+        requireNotXbsSource(bookSource)
         if (bookSource.isJsSource()) {
             return JsSourceBook.getContentAwait(
                 bookSource, book, bookChapter, nextChapterUrl, needSave

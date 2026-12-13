@@ -33,6 +33,8 @@ import io.legado.app.lib.dialogs.alert
 import io.legado.app.lib.dialogs.selector
 import io.legado.app.lib.theme.accentColor
 import io.legado.app.lib.theme.backgroundColor
+import io.legado.app.help.xbs.XBS_NEEDS_KERNEL_MESSAGE
+import io.legado.app.help.xbs.isXbsSource
 import io.legado.app.lib.theme.primaryColor
 import io.legado.app.ui.about.AppLogDialog
 import io.legado.app.ui.book.search.SearchActivity
@@ -547,9 +549,24 @@ class BookSourceEditActivity :
     }
 
     /**
+     * P1 期间对 XBS 源必须封掉的"导出型"菜单。
+     *
+     * XBS 源没有任何规则，复制/分享/二维码出去只会是一份"看着像书源、其实什么都做不了"
+     * 的 JSON，而且它与真源同主键，谁把它导回来谁就会把真源连 xbsRaw 一起覆盖掉。
+     * 保存、调试之类的本地操作不在此列。
+     */
+    private val xbsBlockedMenuIds = intArrayOf(
+        R.id.menu_copy_source, R.id.menu_share_str, R.id.menu_share_qr
+    )
+
+    /**
      * 处理选项菜单项点击事件
      */
     override fun onCompatOptionsItemSelected(item: MenuItem): Boolean {
+        if (item.itemId in xbsBlockedMenuIds && getSource().isXbsSource()) {
+            toastOnUi(XBS_NEEDS_KERNEL_MESSAGE)
+            return true
+        }
         when (item.itemId) {
             R.id.menu_fullscreen_edit -> onFullEditClicked()
 

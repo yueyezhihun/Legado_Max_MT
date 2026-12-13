@@ -40,6 +40,15 @@ val INITIAL_GSON: Gson by lazy {
         .create()
 }
 
+/**
+ * 应用内统一的 Gson（备份/恢复、Web 服务、调试 dump、书源导出都走它）。
+ *
+ * 关于 XBS：`BookSource.xbsRaw` 在这里是**全字段**序列化的，**不要**在
+ * [BookSource.jsonSerializer] 里把它剔掉。备份与恢复用的是同一个 GSON，
+ * 剔字段会让「换机恢复后 XBS 源全部变成空规则的残废源」，属于不可逆数据丢失；
+ * 而交换格式导出真正正确的做法是**跳过整条 XBS 源**，那件事在各导出入口做
+ * （见 `BookSourceViewModel.saveToFile`），不是在这里。
+ */
 val GSON: Gson by lazy {
     INITIAL_GSON.newBuilder()
         .registerTypeAdapter(BookSource::class.java, BookSource.jsonSerializer)
