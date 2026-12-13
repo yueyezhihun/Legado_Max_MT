@@ -61,8 +61,9 @@ object XbsCodec {
      * 明文 JSON 字节 -> .xbs 字节流。
      */
     fun encode(plain: ByteArray): ByteArray {
-        require(plain.size + 4 >= MIN_SIZE) { "XBS 明文过短，无法封装" }
         val pad = (4 - plain.size % 4) % 4
+        // 最少也要凑够 2 个字（明文 + 长度字段），否则 XXTEA 不可逆
+        require(plain.size + pad + 4 >= MIN_SIZE) { "XBS 明文过短，无法封装" }
         val padded = ByteArray(plain.size + pad + 4)
         plain.copyInto(padded)
         writeUInt32LE(padded, plain.size + pad, plain.size)
