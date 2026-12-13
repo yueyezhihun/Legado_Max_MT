@@ -34,16 +34,18 @@ object XbsTextDecoder {
      * 解码响应字节。
      *
      * @param encoding 书源里的 `NSStringEncoding` 数值（`responseEncode`），0 表示没配。
+     *   **必须是 `Long`**：`2147485234` 比 `Int.MAX_VALUE` 大 1，用 `Int` 接会在解析入口
+     *   直接溢出（Kotlin 里这个字面量天生是 `Long`）。
      * @return 文本；`null` 表示按原生算法彻底解不出来，调用方应报「响应无法解码为文本」。
      */
-    fun decode(bytes: ByteArray, encoding: Int = 0): String? {
+    fun decode(bytes: ByteArray, encoding: Long = 0L): String? {
         decodeOnce(bytes, encoding)?.let { return it }
         // 第二阶段：只剥掉非法的 UTF-8 序列，不影响真 GBK 字节以外的内容。
         return decodeOnce(discardingInvalidUtf8(bytes), encoding)
     }
 
-    private fun decodeOnce(bytes: ByteArray, encoding: Int): String? {
-        if (encoding != 0) {
+    private fun decodeOnce(bytes: ByteArray, encoding: Long): String? {
+        if (encoding != 0L) {
             val charset = stringEncoding(encoding) ?: return null
             return decodeStrict(bytes, charset)
         }
@@ -76,10 +78,25 @@ object XbsTextDecoder {
      *
      * `4` 是 `NSUTF8StringEncoding`，iOS 的 `XBSTransport` 也把 `0` 与 `4` 同样当 UTF-8。
      */
-    fun stringEncoding(raw: Int): Charset? = when (raw) {
-        0, 4 -> UTF8
+    fun stringEncoding(raw: Long): Charset? = when (raw) {
+        0L, 4L -> UTF8
         0x8000_0630, 0x8000_0632 -> GB18030
         else -> null
+    }
+
+    /**
+     * 字符集名（契约里的 `responseCharset` / `charset`）→ [Charset]；空或认不出返回 `null`。
+     *
+     * `GB2312` / `GBK` 一律走 GB18030 超集：语料里 GBK 站点写的字符集名五花八门，
+     * 而 GB18030 解 GBK / GB2312 字节的结果与它们完全一致。
+     */
+    fun charsetByName(name: String?): Charset? {
+        val trimmed = name?.trim().orEmpty()
+        if (trimmed.isEmpty()) return null
+        if (trimmed.equals("GB2312", ignoreCase = true) || trimmed.equals("GBK", ignoreCase = true)) {
+            return GB18030
+        }
+        return runCatching { Charset.forName(trimmed) }.getOrNull()
     }
 
     /**

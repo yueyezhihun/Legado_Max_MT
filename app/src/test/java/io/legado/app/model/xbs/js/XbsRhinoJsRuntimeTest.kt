@@ -1,0 +1,104 @@
+package io.legado.app.model.xbs.js
+
+import com.script.ScriptException
+import io.legado.app.model.xbs.contract.XbsJsParams
+import io.legado.app.model.xbs.contract.XbsJsResult
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert
+import org.junit.Test
+
+/**
+ * [XbsRhinoJsRuntime] 的行为回归：包裹形状、非 ASCII 兜底、逃生通道信号、报错语义。
+ *
+ * 「非 ASCII 兜底」在这里是**端到端**验证的：真实规则体里写中文变量名，靠重试机制跑通，
+ * 而不是只测一个正则解析器。
+ */
+class XbsRhinoJsRuntimeTest {
+
+    private val runtime = XbsRhinoJsRuntime(sourceKey = "test")
+    private val configJson = """{"host":"https://www.example.com"}"""
+
+    private fun eval(body: String, params: XbsJsParams = XbsJsParams(configJson, "{}", null)): Any? {
+        val result = runBlocking { runtime.evalRule("ruleA", body, params) }
+        Assert.assertTrue("期望正常返回，实际 $result", result is XbsJsResult.Value)
+        return (result as XbsJsResult.Value).value
+    }
+
+    /** 香色源把中文当变量名：`encodeURIComponent(小说)`，iOS 同款兜底最多重试 4 次。 */
+    @Test
+    fun undeclaredChineseIdentifierIsInjectedAsString() {
+        Assert.assertEquals(
+            "https://www.example.com/?q=%E5%B0%8F%E8%AF%B4",
+            eval("return config.host + '/?q=' + encodeURIComponent(小说);"),
+        )
+    }
+
+    /** 多个中文标识符要能连续注入（不是只兜一次）。 */
+    @Test
+    fun multipleChineseIdentifiersAreInjected() {
+        val value = eval(
+            """
+            var t = typeof 短剧 === 'string' ? 短剧 : '';
+            var n = typeof 小说 === 'string' ? 小说 : '';
+            return n + '|' + t;
+            """.trimIndent()
+        )
+        Assert.assertEquals("小说|短剧", value)
+    }
+
+    /** 依赖浏览器环境时报 `Unsupported`（M2 逃生通道的信号），而不是普通异常。 */
+    @Test
+    fun browserOnlyApiReportsUnsupported() {
+        val result = runBlocking { runtime.evalRule("ruleA", "return document.title;", XbsJsParams(configJson, "{}", null)) }
+        Assert.assertTrue("实际 $result", result is XbsJsResult.Unsupported)
+        Assert.assertTrue(
+            (result as XbsJsResult.Unsupported).reason.contains("document"),
+            result.reason,
+        )
+    }
+
+    /** 纯 ASCII 的未声明变量不兜底：如实抛（真 bug 不许被掩盖）。 */
+    @Test
+    fun undeclaredAsciiIdentifierThrows() {
+        val error = try {
+            runBlocking { runtime.evalRule("ruleA", "return fooBarBaz;", XbsJsParams(configJson, "{}", null)) }
+            null
+        } catch (e: ScriptException) {
+            e
+        }
+        Assert.assertNotNull("应抛出 ScriptException", error)
+        Assert.assertTrue(error!!.message.contains("fooBarBaz"))
+    }
+
+    /** 语法错误如实抛，消息里带源码（便于调试面板定位）。 */
+    @Test
+    fun syntaxErrorIsPropagated() {
+        val error = try {
+            runBlocking { runtime.evalRule("ruleA", "return {{{;", XbsJsParams(configJson, "{}", null)) }
+            null
+        } catch (e: ScriptException) {
+            e
+        }
+        Assert.assertNotNull("应抛出 ScriptException", error)
+        Assert.assertTrue(error!!.message.isNotBlank())
+    }
+
+    /** 空规则体返回 `null`，不抛。 */
+    @Test
+    fun blankBodyReturnsNull() {
+        Assert.assertNull(eval("   "))
+    }
+
+    /** 规则体没有 `return` 时结果为 `null`（与 iOS 的 undefined 语义一致）。 */
+    @Test
+    fun noReturnMeansNull() {
+        Assert.assertNull(eval("var unused = 1 + 1;"))
+    }
+
+    /** 数字返回值要能被 Kotlin 侧直接用（`parseInt(params.pageIndex)` 这类结果）。 */
+    @Test
+    fun numberResultIsKotlinNumber() {
+        val value = eval("return parseInt(params.pageIndex || '1', 10);", XbsJsParams(configJson, """{"pageIndex":7}""", null))
+        Assert.assertEquals(7, value)
+    }
+}

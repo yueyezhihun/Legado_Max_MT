@@ -1,0 +1,270 @@
+package io.legado.app.model.xbs.rule
+
+import io.legado.app.model.xbs.contract.XbsDocument
+import io.legado.app.model.xbs.contract.XbsJsParams
+import io.legado.app.model.xbs.contract.XbsJsResult
+import io.legado.app.model.xbs.contract.XbsJsRuntime
+import io.legado.app.model.xbs.contract.XbsNode
+import io.legado.app.model.xbs.contract.XbsParsePhase
+import io.legado.app.model.xbs.contract.XbsSection
+import io.legado.app.model.xbs.contract.XbsSelectorExecutor
+import java.security.MessageDigest
+
+/**
+ * 规则求值器：把一个节点 + 一条规则原文，算出字段值。
+ *
+ * 三个依赖都只是契约（[XbsSelectorExecutor] / [XbsJsRuntime] / [XbsSection]），
+ * 所以本类**完全不认识 jsoup、Rhino、Gson 以外的任何实现**，可以用假实现做纯 JVM 单测。
+ *
+ * ## 执行循环（`STANDARREADER_2561_KERNEL_SPEC.md:800-807`）
+ *
+ * 维护一个 `result`，按 [XbsRuleDivider] 切出的指令顺序执行：
+ *
+ * | 指令 | 执行条件 | 效果 |
+ * | :-- | :-- | :-- |
+ * | `@path:` | **仅当 result 为空** | 短路或。求值落空（空串/空列表）时把 result 复位成空，好让下一个 `@path:` 继续试 |
+ * | `@replace:` | **仅当 result 非空** | 串行管道（正则替换 / `%@result` 拼接） |
+ * | `@js:` | **无条件** | 终极管道；第 3 参规则见下 |
+ *
+ * 「`@path:` 只在空时执行」是 fallback 语义的全部秘密：`//a/@href || //meta/@content`
+ * 在第一个命中时第二个**根本不会执行**，而不是「先算两个再挑一个」——
+ * 后者的差别在网络/性能上不明显，但当第二个 `@path:` 本身会抛异常时就是「能跑」和「报错」的差别。
+ *
+ * ## `@js:` 的第 3 个参数（最容易错的一处）
+ *
+ * - result 非空 → 传 result；
+ * - result 为空 **且是第 0 段** → 传**当前节点**（所以 `//@js:return result.content()` 合法）；
+ * - result 为空 **且不是第 0 段** → **不传第 3 参**（JS 里 `result === undefined`）。
+ *
+ * 最后一条尤其要命：后置 `@js:` 拿到整个 HTML 文档会让它「猜出」一个看起来像模像样的值，
+ * 于是错误被埋进数据里而不是抛出。
+ *
+ * ## XPath 的 `//` 语义不在本类处理
+ *
+ * T3 的 `analysis/12-xbs-xpath-diff.md` §D1 已确认：香色的元素上下文里 `//dt/a`
+ * **等价于 `.//dt/a`**（相对该元素），与 XPath 1.0 规范里 `//` 恒从文档根开始**不同**。
+ * 这是解析层的「前置改写」职责，[XbsNode.select] 的实现负责，本类只负责调用 ——
+ * **千万别在规则层再补一次 `//` → `.//` 改写**，那会把已经相对化的路径再相对化一次。
+ */
+class XbsRuleEvaluator(
+    private val selectors: XbsSelectorExecutor,
+    private val jsRuntime: XbsJsRuntime,
+) {
+
+    /**
+     * 求值一条规则。
+     *
+     * @param root 本次解析所属的文档根。**只为了取 [XbsDocument.isJson]**：
+     *   契约把该判别放在 `XbsDocument` 而非 `XbsNode`（列表项是普通元素节点，答不了这个问题），
+     *   所以由调用方把文档传下来，比给每个节点各带一份布尔值可靠。
+     * @param node 求值上下文节点（列表项、详情页节点或根文档本身）。
+     * @param rule 规则原文（未切分）。
+     * @param section 当前动作段，`@js:` 的 `config` 与 `removeHtmlKeys` 从它取。
+     * @param params 现有参数；本方法只会替换其中的 `result`。
+     * @param phase 解析阶段，决定是否清洗 HTML（见 [XbsNormalRuleKeys.shouldRemoveHtml]）。
+     */
+    suspend fun evaluate(
+        root: XbsDocument,
+        node: XbsNode,
+        rule: String,
+        section: XbsSection,
+        params: XbsJsParams,
+        phase: XbsParsePhase = XbsParsePhase.Parse1,
+    ): Any? {
+        val commands = XbsRuleDivider.parse(rule)
+        if (commands.isEmpty()) return null
+
+        var result: Any? = null
+        commands.forEachIndexed { index, command ->
+            when (command) {
+                is XbsRuleCommand.Path -> {
+                    if (isEmptyResult(result)) {
+                        val resolved = resolvePath(root, node, command.expr, result)
+                        result = if (isEmptyResult(resolved)) null else resolved
+                    }
+                }
+
+                is XbsRuleCommand.Replace -> {
+                    if (result != null) {
+                        result = applyReplace(result, command.expr)
+                    }
+                }
+
+                is XbsRuleCommand.Js -> {
+                    result = runJs(node, command.body, section, params, result, index)
+                }
+            }
+        }
+        return result
+    }
+
+    // ── 各指令实现 ───────────────────────────────────────────────────────
+
+    /**
+     * 单路径求值。
+     *
+     * JSON 文档走斜杠/标准 JSONPath；DOM 文档走 [XbsNode.select]。
+     * 判别用 [XbsDocument.isJson] —— **不要**用 `tagName()` 是否为空去猜（见契约注释）。
+     */
+    private fun resolvePath(root: XbsDocument, node: XbsNode, expr: String, previous: Any?): Any? {
+        val path = substituteResult(expr, previous).trim()
+        if (path.isEmpty()) return null
+
+        if (root.isJson) {
+            // 两条 JSON 轨都由 T3 的 executor 分派：`$` 开头走标准 JSONPath，
+            // 否则在它内部调用 [XbsSlashJsonPath]（1-based + 越界回落首元素）。
+            // 本类不自己取 JSON 原文再解析一遍 —— 那等于把 JSON 树序列化→反序列化，
+            // 既浪费又要求 `raw()` 对 JSON 节点有约定。
+            return selectors.jsonPath(node, path)
+        }
+
+        val hits = node.select(path)
+        return when (hits.size) {
+            0 -> null
+            1 -> hits[0]
+            else -> hits
+        }
+    }
+
+    /**
+     * 字符串管道。
+     *
+     * 三种形状：`替换内容@replace:目标正则`、`目标正则`（删除匹配）、`…%@result…`（拼接）。
+     * 正则替换大小写不敏感（规格 `NSRegularExpressionCaseInsensitive`）。
+     */
+    private fun applyReplace(previous: Any?, expr: String): Any? {
+        val text = XbsSlashJsonPath.asText(previous)
+        val inner = expr.indexOf(REPLACE_TOKEN)
+        if (inner >= 0) {
+            val replacement = expr.substring(0, inner)
+            val pattern = expr.substring(inner + REPLACE_TOKEN.length)
+            return replaceIgnoreCase(text, pattern, replacement)
+        }
+        if (expr.contains(RESULT_TOKEN)) {
+            return expr.replace(RESULT_TOKEN, text)
+        }
+        return replaceIgnoreCase(text, expr, "")
+    }
+
+    private suspend fun runJs(
+        node: XbsNode,
+        body: String,
+        section: XbsSection,
+        params: XbsJsParams,
+        previous: Any?,
+        index: Int,
+    ): Any? {
+        val third = when {
+            previous != null -> previous
+            index == 0 -> node
+            else -> null // 约定：null 表示「第 3 参不传」，由 JS 运行时物化成 undefined
+        }
+        val callParams = XbsJsParams(params.configJson, params.paramsJson, third)
+        return when (val outcome = jsRuntime.evalRule(jsFunctionName(section, body), body, callParams)) {
+            is XbsJsResult.Value -> outcome.value
+            is XbsJsResult.Unsupported -> throw XbsJsFallbackRequiredException(outcome.reason)
+        }
+    }
+
+    // ── 工具 ────────────────────────────────────────────────────────────
+
+    private fun substituteResult(expr: String, previous: Any?): String =
+        if (previous == null || !expr.contains(RESULT_TOKEN)) {
+            expr
+        } else {
+            expr.replace(RESULT_TOKEN, XbsSlashJsonPath.asText(previous))
+        }
+
+    private fun replaceIgnoreCase(text: String, pattern: String, replacement: String): String {
+        if (pattern.isEmpty()) return text
+        return runCatching {
+            // 必须用 lambda 形式：`Regex.replace(input, replacement)` 会把 replacement 里的 `$`
+            // 当成分组引用，而香色的替换内容常是带 `$` 的 URL 片段，会静默改坏结果。
+            Regex(pattern, RegexOption.IGNORE_CASE).replace(text) { replacement }
+        }.getOrElse { text } // 非法正则：原样返回，不打断整条链（规格：libxml 静默不命中）
+    }
+
+    /** 「空」的判定统一放这里：`null` / 空串 / 空列表 都算空，其余算有值。 */
+    private fun isEmptyResult(value: Any?): Boolean = when (value) {
+        null -> true
+        is String -> value.isEmpty()
+        is Collection<*> -> value.isEmpty()
+        is Array<*> -> value.isEmpty()
+        else -> false
+    }
+
+    /**
+     * `@js:` 的确定性函数名。
+     *
+     * 必须同时含「源」与「脚本体」两个要素（Lead 要求）：只 hash 脚本体的话，
+     * 两个源里的同名脚本会撞名，排查时看到同一个名字却对应两份不同的规则。
+     *
+     * 用 SHA-256 前 16 个十六进制字符：碰撞概率可忽略，且名字短到能塞进日志。
+     */
+    private fun jsFunctionName(section: XbsSection, body: String): String {
+        val sourceKey = runCatching {
+            section.rootConfig().get("sourceUrl")?.asString.orEmpty()
+        }.getOrDefault("")
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest((sourceKey + "\u0000" + body).toByteArray(Charsets.UTF_8))
+        val hex = buildString(16) {
+            for (i in 0 until 8) {
+                val byte = digest[i].toInt() and 0xFF
+                append(HEX[byte ushr 4]).append(HEX[byte and 0x0F])
+            }
+        }
+        return "xbsJs_$hex"
+    }
+
+    private companion object {
+        const val HEX = "0123456789abcdef"
+        const val REPLACE_TOKEN = "@replace:"
+        const val RESULT_TOKEN = "%@result"
+    }
+}
+
+/**
+ * `@js:` 命中了「本运行时跑不了」——调用方应把同一条规则降级到 WebView/V8 逃生通道重试
+ * （见 `analysis/10-xbs-p2-runtime.md` §5 与 `XbsJsResult.Unsupported`）。
+ *
+ * 用异常而不是返回值，是因为它必须能穿过几层嵌套求值（列表项 → 字段 → 管道）
+ * 一路上浮到动作层，而中间层没有能力处理它。**捕获它的位置只有一处**（T6 的动作流水线）。
+ */
+class XbsJsFallbackRequiredException(val reason: String) :
+    RuntimeException("XBS 的 @js 规则需要逃生通道：$reason")
+
+/**
+ * 23 个常规字段键（`SPEC:747-760`，`_dicNormalRuleKey`）。
+ *
+ * 内核只认这些键：**自己发明一个键名，`parseNormalNode` 会直接忽略、不做求值**（`SPEC:769`）。
+ * 想给 `@js:` 多传数据，只能借闲置键（`html` / `subTitle` / `id`）或走 `config`。
+ */
+object XbsNormalRuleKeys {
+
+    val ALL: Set<String> = linkedSetOf(
+        "author", "bookId", "bookName", "cat", "commentsCount", "cover", "date", "desc",
+        "detailUrl", "free", "html", "id", "lastChapterTitle", "maxPage", "more", "score",
+        "status", "subTitle", "title", "total", "updateTime", "url", "wordCount",
+    )
+
+    /** 结构控制键：`list` / `content` / `nextPageUrl` / `JSParser`（`SPEC:762-766`）。 */
+    const val LIST = "list"
+    const val CONTENT = "content"
+    const val NEXT_PAGE_URL = "nextPageUrl"
+    const val JS_PARSER = "JSParser"
+
+    /**
+     * 该字段本轮要不要清洗 HTML。
+     *
+     * 两处容易搞反：
+     * 1. **`Parse1` 一律不清洗** —— `@js:` 要从原始 HTML 里抠隐藏属性/图片地址，
+     *    提前剥标签等于把它的输入毁掉（`SPEC:1552` 陷阱 9）；
+     * 2. **`moreKeys.removeHtmlKeys` 是「保留 HTML」的白名单**，名字起反了
+     *    （`XbsSection.removeHtmlKeys()` 的 KDoc 有原文出处）。写成「这些键才清洗」会让正文变纯文本。
+     */
+    fun shouldRemoveHtml(key: String, section: XbsSection, phase: XbsParsePhase): Boolean {
+        if (phase == XbsParsePhase.Parse1) return false
+        if (key == CONTENT) return true // 正文在 Parse2 一律清洗
+        return key !in section.removeHtmlKeys()
+    }
+}

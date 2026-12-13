@@ -34,7 +34,11 @@ import com.google.gson.JsonPrimitive
  */
 object XbsSlashJsonPath {
 
-    /** 以 `$` 开头才算标准 JSONPath，交给 T3 的 executor；其余全部走本引擎。 */
+    /**
+     * 以 `$` 开头才算标准 JSONPath（0-based，由 T3 的 executor 交给 `json-path` 库）；
+     * 其余全部走本对象，**由 T3 的 `XbsSelectorExecutor.jsonPath` 在内部调用** ——
+     * 这样两条轨的分界只有一处判断，规则层（T2）不重复实现。
+     */
     fun isStandardJsonPath(path: String): Boolean = path.trimStart().startsWith("$")
 
     /**

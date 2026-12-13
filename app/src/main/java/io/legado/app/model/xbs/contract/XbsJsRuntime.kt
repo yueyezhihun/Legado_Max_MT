@@ -90,7 +90,56 @@ class XbsJsParams(
             bookJson: String? = null,
             chapterVariablesJson: String? = null,
             result: Any? = null,
-        ): XbsJsParams = TODO("T5 实现：按 XbsParamsKeys 组装 paramsJson，null 项不写入")
+        ): XbsJsParams {
+            val out = StringBuilder("{")
+            // null 项**不写入**：脚本里 `params.keyWord` 必须是 `undefined`，不能是 `"null"`
+            // （香色源大量写 `String(params.keyWord || '')`，写成 "null" 会让 URL 里出现 null）
+            fun raw(key: String, json: String) {
+                if (out.length > 1) out.append(',')
+                out.append('"').append(key).append("\":").append(json)
+            }
+
+            fun text(key: String, value: String?) {
+                if (value != null) raw(key, quoteJson(value))
+            }
+
+            text(XbsParamsKeys.KEY_WORD, keyWord)
+            if (pageIndex != null) raw(XbsParamsKeys.PAGE_INDEX, pageIndex.toString())
+            if (!queryInfoJson.isNullOrBlank()) raw(XbsParamsKeys.QUERY_INFO, queryInfoJson)
+            if (!lastResponseJson.isNullOrBlank()) raw(XbsParamsKeys.LAST_RESPONSE, lastResponseJson)
+            if (!filtersJson.isNullOrBlank()) raw(XbsParamsKeys.FILTERS, filtersJson)
+            text(XbsParamsKeys.RESPONSE_URL, responseUrl)
+            if (!bookJson.isNullOrBlank()) raw(XbsParamsKeys.BOOK, bookJson)
+            if (!chapterVariablesJson.isNullOrBlank()) {
+                raw(XbsParamsKeys.CHAPTER_VARIABLES, chapterVariablesJson)
+            }
+            out.append('}')
+            return XbsJsParams(configJson, out.toString(), result)
+        }
+
+        /** 极简 JSON 字符串转义。契约层不引 Gson（见 [XbsJsRuntime] 的说明），这里只处理标量文本。 */
+        private fun quoteJson(value: String): String {
+            val sb = StringBuilder(value.length + 2)
+            sb.append('"')
+            value.forEach { c ->
+                when (c) {
+                    '"' -> sb.append("\\\"")
+                    '\\' -> sb.append("\\\\")
+                    '\n' -> sb.append("\\n")
+                    '\r' -> sb.append("\\r")
+                    '\t' -> sb.append("\\t")
+                    '\b' -> sb.append("\\b")
+                    '\u000C' -> sb.append("\\f")
+                    else -> if (c < ' ') {
+                        sb.append("\\u").append(c.code.toString(16).padStart(4, '0'))
+                    } else {
+                        sb.append(c)
+                    }
+                }
+            }
+            sb.append('"')
+            return sb.toString()
+        }
     }
 }
 

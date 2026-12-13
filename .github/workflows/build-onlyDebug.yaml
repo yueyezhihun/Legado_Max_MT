@@ -79,11 +79,18 @@ jobs:
       - name: 发布失败日志到 ci-logs 分支
         if: steps.build.outcome == 'failure'
         run: |
-          # 只保留末尾片段：gradle 的 "What went wrong" 在结尾
-          tail -c 80000 "$RUNNER_TEMP/build.log" > "$RUNNER_TEMP/ci-last-error.log"
+          # 先整份日志抽编译器错误行，再拼上末尾片段。
+          # 起因：kotlinc 会在同一编译单元报多条错，而 80KB 尾部截断把靠前的错误吃掉了，
+          # 于是「日志里只有 net/ 一处红」被误判成「rule/、parse/、js/ 都编译通过了」。
+          # 结论方向刚好相反：看不见的错误不等于没有错误。
+          grep -aE "^(e|w): file:|^e: |^FAILURE: |^> Task .* FAILED" "$RUNNER_TEMP/build.log" \
+            > "$RUNNER_TEMP/ci-errors.log" || true
+          tail -c 80000 "$RUNNER_TEMP/build.log" > "$RUNNER_TEMP/ci-tail.log"
+          cat "$RUNNER_TEMP/ci-errors.log" "$RUNNER_TEMP/ci-tail.log" > "$RUNNER_TEMP/ci-last-error.log"
           mkdir -p "$RUNNER_TEMP/errrepo" && cd "$RUNNER_TEMP/errrepo"
           git init -q
           cp ../ci-last-error.log .
+          cp ../ci-errors.log .
           {
             echo "# CI 失败日志"
             echo
