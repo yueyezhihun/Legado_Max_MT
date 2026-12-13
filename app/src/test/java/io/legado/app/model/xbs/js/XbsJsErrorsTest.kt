@@ -43,6 +43,29 @@ class XbsJsErrorsTest {
         Assert.assertEquals("短剧", XbsJsErrors.extractUndeclaredNonAsciiIdentifier(message))
     }
 
+    /**
+     * 真实消息带引擎的**类名前缀**（`RhinoException.toString()` 进了 baseMessage）。
+     *
+     * 这条是 2026-12-13 三条单测一起变红的根因：旧正则锚定了 `^ReferenceError:`，
+     * 而真消息是 `org.htmlunit.corejs.javascript.EcmaError: ReferenceError: "小说" is not defined.`，
+     * 于是一个标识符都解析不出来 —— 中文兜底与 M2 逃生通道同时失效。
+     */
+    @Test
+    fun engineClassPrefixIsTolerated() {
+        val message = """
+            org.htmlunit.corejs.javascript.EcmaError: ReferenceError: "小说" is not defined.
+            Source context:
+              1: encodeURIComponent(小说)
+                   ^
+             in <script-7> at line number 1
+        """.trimIndent()
+        Assert.assertEquals("小说", XbsJsErrors.extractUndeclaredNonAsciiIdentifier(message))
+
+        val domMessage = """org.htmlunit.corejs.javascript.EcmaError: ReferenceError: "document" is not defined."""
+        Assert.assertEquals("document", XbsJsErrors.extractUndeclaredIdentifier(domMessage))
+        Assert.assertTrue(XbsJsErrors.isWebOnlyGlobal(XbsJsErrors.extractUndeclaredIdentifier(domMessage)))
+    }
+
     @Test
     fun bareMessageWithoutQuotesIsParsed() {
         // 版本差异保险：不同 Rhino 版本可能不带引号

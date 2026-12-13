@@ -1,13 +1,11 @@
 package io.legado.app.model.xbs.js
 
-import com.google.gson.JsonObject
 import io.legado.app.model.xbs.contract.XbsJsParams
 import io.legado.app.model.xbs.contract.XbsJsResult
 import io.legado.app.model.xbs.contract.XbsJsRuntime
 import io.legado.app.model.xbs.contract.XbsRequestInfoEvaluator
 import io.legado.app.model.xbs.contract.XbsRequestSpec
 import io.legado.app.model.xbs.contract.XbsSection
-import io.legado.app.model.xbs.contract.XbsTopKeys
 
 /**
  * 把动作段的 `requestInfo` 规则求值成一次具体请求（[XbsRequestSpec]）。
@@ -53,9 +51,10 @@ class XbsJsRequestInfoEvaluator(
         val body = stripJsPrefix(rawRule)
             ?: throw IllegalStateException("requestInfo 不是 @js 规则，模板拼接走规则层：$rawRule")
 
-        // 单一口径：层级判定（动作段优先 / 键存在即整份采用 / 空字典也算声明）全在 section 实现里
+        // 两个都只取契约的定稿结果，本类不再自己拼 config / 判层级：
+        // config 基座与 host 回落见 XbsSection.configJson() 默认实现（iOS XBSRequestBuilder.swift:46-53）
         val headers = section.httpHeaders()
-        val configJson = buildConfigJson(section, headers)
+        val configJson = section.configJson()
         val jsParams = XbsJsParams(
             configJson = configJson,
             paramsJson = params.paramsJson,
@@ -94,22 +93,6 @@ class XbsJsRequestInfoEvaluator(
             body = (map[KEY_BODY] as? String)?.takeIf { it.isNotBlank() },
             charset = (map[KEY_CHARSET] as? String)?.takeIf { it.isNotBlank() },
         )
-    }
-
-    private fun buildConfigJson(section: XbsSection, headers: Map<String, String>): String {
-        // iOS `XBSRequestBuilder.swift:46-53`：config = **动作段**配置为底，
-        // 动作段没写 host 才注入源根的 host，httpHeaders 用统一口径的结果覆盖。
-        // 底用 rootConfig 是错的：脚本读 `config.pageSize` / 动作段自定义键时会拿到源根的值或 undefined。
-        val config = JsonObject()
-        section.actionConfig().entrySet().forEach { (key, value) -> config.add(key, value) }
-        if (!config.has(XbsTopKeys.HOST)) {
-            section.rootConfig().get(XbsTopKeys.HOST)?.let { config.add(XbsTopKeys.HOST, it) }
-        }
-        // 脚本里的 config.httpHeaders 必须与传输层带的那份完全一致
-        val headerObject = JsonObject()
-        headers.forEach { (key, value) -> headerObject.addProperty(key, value) }
-        config.add(XbsTopKeys.HTTP_HEADERS, headerObject)
-        return config.toString()
     }
 
     private fun String?.requireUrl(): String {

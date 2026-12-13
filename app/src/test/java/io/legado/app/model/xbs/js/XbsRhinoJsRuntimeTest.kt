@@ -33,16 +33,15 @@ class XbsRhinoJsRuntimeTest {
         )
     }
 
-    /** 多个中文标识符要能连续注入（不是只兜一次）。 */
+    /**
+     * 多个中文标识符要能连续注入（不是只兜一次）。
+     *
+     * ⚠ 必须**直接求值**这两个标识符：`typeof 短剧` 对未声明变量**不抛错**（返回 `"undefined"`），
+     * 那样根本走不到注入路径 —— 第一版就是这么写错的（得到 `|`）。
+     */
     @Test
     fun multipleChineseIdentifiersAreInjected() {
-        val value = eval(
-            """
-            var t = typeof 短剧 === 'string' ? 短剧 : '';
-            var n = typeof 小说 === 'string' ? 小说 : '';
-            return n + '|' + t;
-            """.trimIndent()
-        )
+        val value = eval("var t = 短剧; var n = 小说; return n + '|' + t;")
         Assert.assertEquals("小说|短剧", value)
     }
 

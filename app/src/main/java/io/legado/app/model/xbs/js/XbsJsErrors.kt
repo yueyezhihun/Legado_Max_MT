@@ -59,14 +59,22 @@ object XbsJsErrors {
         "jQuery",
     )
 
-    /** Rhino 实际形态：`ReferenceError: "小说" is not defined.` */
-    private val QUOTED = Regex("""^ReferenceError:\s*"([^"]+)"\s+is not defined""")
+    /**
+     * Rhino 实际形态：`ReferenceError: "小说" is not defined.`
+     *
+     * ⚠ **不能锚定行首**：引擎把 `RhinoException.toString()` 当 baseMessage 用
+     * （`RhinoScriptEngine.createScriptException` 的 `exception.toString()` 分支），
+     * 真实消息长这样：
+     * `org.htmlunit.corejs.javascript.EcmaError: ReferenceError: "小说" is not defined.`
+     * 加了 `^` 就一条都匹配不上 —— 这正是 2026-12-13 三条单测一起变红的原因（中文标识符没注进 scope）。
+     */
+    private val QUOTED = Regex("""ReferenceError:\s*"([^"]+)"\s+is not defined""")
 
-    /** 版本差异保险：不带引号的同义文案。 */
-    private val BARE = Regex("""^ReferenceError:\s*("?[\p{L}\p{N}_$]+"?)\s+is not defined""")
+    /** 版本差异保险：不带引号的同义文案。同样不锚定行首。 */
+    private val BARE = Regex("""ReferenceError:\s*("?[\p{L}\p{N}_$]+"?)\s+is not defined""")
 
     /** JSC 形态。Android 不会产生，保留是为了跨端日志能对齐。 */
-    private val JS_CORE = Regex("""^ReferenceError:\s*Can't find variable:\s*(\S+)""")
+    private val JS_CORE = Regex("""ReferenceError:\s*Can't find variable:\s*(\S+)""")
 
     /** 标识符允许的字符：字母（含 CJK）、数字、下划线、美元符。 */
     private fun isIdentifierChar(c: Char): Boolean = c.isLetterOrDigit() || c == '_' || c == '$'

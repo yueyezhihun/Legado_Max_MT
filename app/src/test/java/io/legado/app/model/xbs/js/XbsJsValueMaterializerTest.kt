@@ -147,10 +147,19 @@ class XbsJsValueMaterializerTest {
     }
 
     /**
-     * 对照组：Legado 现成的 `Context.javaToJS(map)` 注入。
+     * 对照组（现状特征化）：Legado 现成的 `Context.javaToJS(hashMap)` 注入到底能做什么。
      *
-     * 属性读确实是好的（所以不能只凭"取不到值"就否定它）；但 `JSON.stringify` 拿不到结构，
-     * 说明它是 Java 包装而非原生对象 —— 这正是本实现绕 JSON 一圈的理由。
+     * ⚠ **2026-12-13 CI 实测推翻了我原来的判断**：`JSON.stringify(params)` 拿到的是
+     * `{"filters":{"_type":"xuanhuan"},"pageIndex":3,"POST":0}` —— **结构完整**。
+     * 也就是说在 `FEATURE_ENABLE_JAVA_MAP_ACCESS = true` 下，Java Map 的包装对象对
+     * stringify 是可枚举的；先前"Java 包装会丢结构"的结论是错的（旧断言写反了）。
+     *
+     * 所以走 `JSON.parse` 路线的理由不是"Java 包装会坏"，而是：
+     * 1. `typeof` / `===` / 解构这些语义由 ECMAScript 规范保证，不依赖引擎包装类的实现细节
+     *    （后者会随引擎版本变，而这套代码恰恰要跨 iOS/Android 两个引擎对齐）；
+     * 2. 契约 [XbsJsParams] 本来就定成 JSON 文本，模拟验证器（`jsSandbox.js:28-36`）也是同一套输入。
+     *
+     * 这条测试留着做"引擎包装行为变了"的报警器：真变了就说明需要重看上面两条理由。
      */
     @Test
     fun javaMapControlGroup() {
@@ -162,11 +171,10 @@ class XbsJsValueMaterializerTest {
         )
         Assert.assertEquals("object", RhinoScriptEngine.eval("typeof params.filters", bindings))
         Assert.assertEquals("3", RhinoScriptEngine.eval("String(params.pageIndex)", bindings))
-
-        val stringified = RhinoScriptEngine.eval("JSON.stringify(params)", bindings) as String
-        Assert.assertFalse(
-            "若哪天变成原生对象，说明引擎包装行为变了，本类注释与设计需要重看：$stringified",
-            stringified.contains("xuanhuan"),
+        Assert.assertEquals(
+            "Java Map 包装的 stringify 行为变了，请重看本方法的 KDoc：",
+            """{"filters":{"_type":"xuanhuan"},"pageIndex":3,"POST":0}""",
+            RhinoScriptEngine.eval("JSON.stringify(params)", bindings),
         )
     }
 
