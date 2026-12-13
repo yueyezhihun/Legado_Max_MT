@@ -188,7 +188,7 @@ class XbsWebViewJsRuntime : XbsJsRuntime {
             }
             view.webChromeClient = object : WebChromeClient() {
                 override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
-                    val text = consoleMessage?.message ?: return true
+                    val text = consoleMessage?.message() ?: return true
                     synchronized(consoleLines) {
                         if (consoleLines.size >= MAX_CONSOLE_LINES) consoleLines.removeAt(0)
                         consoleLines.add(text)
