@@ -80,11 +80,12 @@ static def releaseCode() {
 def name = "legado"
 def version = "3." + releaseTime()
 def gitCommits = 0
-def bundledReleaseStoreFile = rootProject.file(".github/workflows/legado.jks")
-def resolvedReleaseStoreFile = project.findProperty("RELEASE_STORE_FILE") ? file(project.property("RELEASE_STORE_FILE")) : (bundledReleaseStoreFile.exists() ? bundledReleaseStoreFile : null)
-def resolvedReleaseKeyAlias = project.findProperty("RELEASE_KEY_ALIAS") ?: "legado"
-def resolvedReleaseStorePassword = project.findProperty("RELEASE_STORE_PASSWORD") ?: "gedoor_legado"
-def resolvedReleaseKeyPassword = project.findProperty("RELEASE_KEY_PASSWORD") ?: "gedoor_legado"
+// 不使用仓库内公开的 .github/workflows/legado.jks（任何人可下载，不能代表本项目）
+// 签名密钥通过 CI secret 注入，由 -PRELEASE_STORE_FILE 指定路径
+def resolvedReleaseStoreFile = project.findProperty("RELEASE_STORE_FILE") ? file(project.property("RELEASE_STORE_FILE")) : null
+def resolvedReleaseKeyAlias = project.findProperty("RELEASE_KEY_ALIAS") ?: "mtsk"
+def resolvedReleaseStorePassword = project.findProperty("RELEASE_STORE_PASSWORD") ?: ""
+def resolvedReleaseKeyPassword = project.findProperty("RELEASE_KEY_PASSWORD") ?: ""
 try {
     def result = 'git rev-list HEAD --count'.execute().text.trim()
     if (result && result.isNumber()) {
