@@ -623,7 +623,14 @@ class AutoTaskService : BaseService() {
         nextAlarmDescription = "cancelled"
     }
 
-    /** Android 15 起用闹钟驱动 shortService 单次唤醒，而不是常驻循环。 */
+    /**
+     * Android 15 起用闹钟驱动 shortService 单次唤醒，而不是常驻循环。
+     *
+     * ⚠️ 此处返回 true 不代表可在调用点直接使用高版本 API：SDK_INT 判断藏在本函数内部，
+     * lint 的 NewApi 追不到跨方法的判断，调用点仍需就地直判（lint 只认方法内的 SDK_INT 判断）。
+     * 参照 [startForegroundNotification] 里 `FOREGROUND_SERVICE_TYPE_SHORT_SERVICE`(API 34)
+     * 的三级分支写法：高版本只作附加条件，不能替代方法内的 `SDK_INT >= XXX`。
+     */
     private fun useAlarmFgsMode(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM
 
     private fun hasEnabledRule(rules: List<AutoTaskRule>): Boolean = rules.any { it.enable }

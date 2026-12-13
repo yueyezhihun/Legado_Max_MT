@@ -47,6 +47,13 @@ internal object AutoTaskScheduler {
     private var instance: AutoTaskWakeController? = null
     private val logId = "scheduler-${Process.myPid()}"
 
+    /**
+     * Android 15 起改用 AlarmManager 驱动唤醒，而不是常驻 dataSync 循环。
+     *
+     * ⚠️ 此处返回 true 不代表可在调用点直接使用高版本 API：SDK_INT 判断藏在本函数内部，
+     * lint 的 NewApi 追不到跨方法的判断，高版本 API 仍需在调用点就地直判
+     * （lint 只认方法内的 SDK_INT 判断）。本函数只作策略开关用，不要当成 API 守卫。
+     */
     fun usesAlarms(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM
 
     @Synchronized
