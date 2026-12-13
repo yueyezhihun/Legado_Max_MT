@@ -33,6 +33,19 @@ import org.w3c.dom.Node
  * XHTML 命名空间，而 XPath 1.0 里**无前缀的 name test 只匹配「无命名空间」的元素**
  * ⇒ `//div` 会全部落空，现象是「所有源都解析出空」。单测 `XbsHtmlParseTest` 钉住了这点。
  *
+ * ## 第二个坑：W3C 的 `Document` 不是「什么都装得下」
+ *
+ * DOM 规定 `Document` 的子节点只能是**一个元素**加上注释 / PI / DTD：
+ * 文本节点、以及第二个元素都会被拒绝（`HIERARCHY_REQUEST_ERR`）。
+ * 而 jsoup 在真实响应上确实可能把**文档层的非元素节点**留给我（响应开头多一个换行
+ * 或 BOM、`</html>` 之后的游离内容等）。所以镜像分两阶段：
+ * **文档层只接受元素**，其它节点先攒着，等根元素建好之后再挂到根元素下。
+ * 这样这类节点不可能再落在 `Document` 之下，也不会因为一棵异常页面丢掉整次解析。
+ *
+ * 反过来也要说明代价：被延后的节点在树里会落到根元素**末尾**而不是原位置。
+ * 真实站点的正常页面不会产生这种节点（jsoup 已把它们归一进 body），
+ * 所以这属于「坏页面也不炸」的兜底，不是常规路径。
+ *
  * ## 内存
  *
  * 同一份页面会同时存在 jsoup 树与 W3C 树（约 2~3 倍内存）。P2 先按正确性优先；
@@ -89,9 +102,12 @@ internal object XbsXPath {
 /**
  * jsoup 树 → W3C DOM 的镜像器。
  *
- * 只镜像 XPath 需要的东西：元素（含属性）、文本、`script`/`style` 的数据节点。
- * 注释与文档类型跳过：`xmlNodeGetContent` 本来也不把它们算进文本，
+ * 只镜像 XPath 需要的东西：元素（含属性）、文本、`script`/`style` 的数据节点、注释。
+ * 文档类型跳过：`xmlNodeGetContent` 本来也不算它，
  * 而语料里没有任何一条规则用 `comment()` / `processing-instruction()`。
+ *
+ * 每次解析都新建 Mirror（**不做 thread-local 复用**）：DOM 节点带父指针，
+ * 复用会让上一次解析的父指针污染这一次。
  */
 internal object XbsW3cDom {
 
@@ -118,8 +134,27 @@ internal object XbsW3cDom {
     fun mirror(source: JsoupDocument): Mirror {
         val document = newDocument()
         val index = IdentityHashMap<Node, JsoupNode>(256)
+        val deferred = ArrayList<Node>(2)
         for (child in source.childNodes()) {
-            copyInto(child, document, index, 0)
+            if (child is JsoupElement) {
+                val element = buildElement(child, document, index, 0) ?: continue
+                val root = document.documentElement
+                if (root == null) {
+                    // 第一个元素成为文档元素
+                    document.appendChild(element)
+                } else {
+                    // jsoup 理论上不会给两个文档层元素；真给了就挂到已有根下，
+                    // 保留整棵子树（丢掉比位置偏移严重得多）
+                    root.appendChild(element)
+                }
+            } else {
+                // 文本 / script 数据 / 注释：Document 不接受，延后挂到根元素下
+                buildLeaf(child, document)?.let { deferred.add(it) }
+            }
+        }
+        val root = document.documentElement
+        if (root != null) {
+            for (node in deferred) root.appendChild(node)
         }
         return Mirror(document, index)
     }
@@ -132,51 +167,51 @@ internal object XbsW3cDom {
         return factory.newDocumentBuilder().newDocument()
     }
 
-    private fun copyInto(
-        source: JsoupNode,
-        parent: Node,
+    /**
+     * 建元素及其整棵子树。**只往元素上挂东西**，所以不可能触发层级异常。
+     */
+    private fun buildElement(
+        source: JsoupElement,
+        owner: Document,
         index: IdentityHashMap<Node, JsoupNode>,
         depth: Int,
-    ) {
-        if (depth > MAX_DEPTH) return
-        val owner: Document = if (parent.nodeType == Node.DOCUMENT_NODE) {
-            parent as Document
-        } else {
-            parent.ownerDocument ?: return
+    ): org.w3c.dom.Element? {
+        if (depth > MAX_DEPTH) return null
+        val element = owner.createElement(safeElementName(source.tagName()))
+        copyAttributes(source, element)
+        index[element] = source
+        for (child in source.childNodes()) {
+            if (child is JsoupElement) {
+                buildElement(child, owner, index, depth + 1)?.let { element.appendChild(it) }
+            } else {
+                buildLeaf(child, owner)?.let { element.appendChild(it) }
+            }
         }
-        when (source) {
-            is JsoupElement -> {
-                val element = owner.createElement(safeElementName(source.tagName()))
-                copyAttributes(source, element)
-                parent.appendChild(element)
-                index[element] = source
-                for (child in source.childNodes()) {
-                    copyInto(child, element, index, depth + 1)
-                }
-            }
+        return element
+    }
 
-            is TextNode -> {
-                val text = source.wholeText
-                if (text.isNotEmpty()) parent.appendChild(owner.createTextNode(text))
-            }
+    /**
+     * 建叶子节点：文本 / script 数据 / 注释。文档类型与未知节点返回 `null`。
+     *
+     * `script` / `style` 的正文必须保留：libxml2 把它当普通文本节点算进
+     * `xmlNodeGetContent`，少了它 `//div` 的取值会比 iOS 少一段。
+     */
+    private fun buildLeaf(source: JsoupNode, owner: Document): Node? = when (source) {
+        // CDataNode 继承 TextNode，wholeText 已包含其数据
+        is TextNode -> source.wholeText
+            .takeIf { it.isNotEmpty() }
+            ?.let { owner.createTextNode(it) }
 
-            is DataNode -> {
-                // script / style 的正文。libxml2 把它当普通文本节点算进 xmlNodeGetContent，
-                // 这里必须同样保留，否则 `//div` 的取值会比 iOS 少一段。
-                val data = source.wholeData
-                if (data.isNotEmpty()) parent.appendChild(owner.createTextNode(data))
-            }
+        is DataNode -> source.wholeData
+            .takeIf { it.isNotEmpty() }
+            ?.let { owner.createTextNode(it) }
 
-            is Comment -> {
-                val data = source.data
-                // XML 注释里不能出现连续两个连字符；出现就跳过（XPath 用不到注释）
-                if (data.isNotEmpty() && !data.contains("--")) {
-                    parent.appendChild(owner.createComment(data))
-                }
-            }
+        is Comment -> source.data
+            // XML 注释里不能出现连续两个连字符；出现就跳过
+            .takeIf { it.isNotEmpty() && !it.contains("--") }
+            ?.let { owner.createComment(it) }
 
-            else -> Unit
-        }
+        else -> null
     }
 
     private fun copyAttributes(source: JsoupElement, target: org.w3c.dom.Element) {

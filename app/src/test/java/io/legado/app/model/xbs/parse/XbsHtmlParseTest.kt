@@ -182,6 +182,23 @@ class XbsHtmlParseTest {
     }
 
     @Test
+    fun `文档层出现游离节点时不炸`() {
+        // W3C 的 Document 只允许「一个元素 + 注释/PI/DTD」子节点，文本与第二个元素都会被拒
+        // (HIERARCHY_REQUEST_ERR)。真实响应里 jsoup 可能在文档层留下非元素节点
+        // （响应开头的 BOM/空白、</html> 之后的游离内容），所以这组用例守住镜像的兜底：
+        // 这类页面必须照常解析出结构，而不是整次解析炸掉。
+        val pages = listOf(
+            "\uFEFF\n<!DOCTYPE html><html><body><div id=\"a\">x</div></body></html>",
+            "\n\n<!DOCTYPE html><html><body><div id=\"b\">y</div></body></html>\n\ntrailing",
+            "<div id=\"c\">没有 html 包裹的片段</div>",
+        )
+        for (html in pages) {
+            val doc = executor.parseHtml(html)
+            assertEquals(1, doc.select("//div").size)
+        }
+    }
+
+    @Test
     fun `表格页的相对写法不受隐式 tbody 影响`() {
         // 合成页面：95txt 三份真实样本里 <table>/<tr> 都是 0 处，D5 用真实语料验不出来。
         // jsoup 是 HTML5 解析器，会给 table 插一层 tbody；libxml2 不会（差异表 D5）。
