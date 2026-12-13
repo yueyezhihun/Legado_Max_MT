@@ -157,8 +157,8 @@ val appDb by lazy {
         AutoMigration(from = 100, to = 101),
         // 103：auto_task_rules 定时任务规则表，自动迁移
         AutoMigration(from = 102, to = 103),
-        // 104：httpTTS 新增可空列 audioDecode/audioJsonPath（JSON 音频解码），自动迁移
-        AutoMigration(from = 103, to = 104),
+        // 104：httpTTS 新增可空列 audioDecode/audioJsonPath（JSON 音频解码）
+        // 原为 AutoMigration，推到 105 后缺少 104.json 会编译失败，已改为手写 Migration(103,104)
     ],
 )
 abstract class AppDatabase : RoomDatabase() {

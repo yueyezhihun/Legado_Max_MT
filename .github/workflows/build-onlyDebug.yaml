@@ -58,6 +58,24 @@ jobs:
           ./gradlew assembleAppMaxDebug assembleAppMaxDebugAndroidTest \
             --parallel --daemon --stacktrace 2>&1 | tee "$RUNNER_TEMP/build.log"
 
+      # 构建成功时把 Room 导出的 schema 快照推到浮动 tag room-schemas。
+      # 起因：仓库只提交到 103.json，104.json 是 CI 生成后没入库的孤儿；
+      # 一旦把库版本推到 105，AutoMigration(103, 104) 找不到目标 schema 就会 KSP 编译失败
+      # （e: Schema '104.json' required for migration was not found）。
+      # 之后任何版本缺口都可以 `git fetch -f origin refs/tags/room-schemas:refs/tags/room-schemas`
+      # 直接取回真实 schema，不必再手写迁移。
+      - name: 归档 Room schema 快照到 room-schemas
+        if: steps.build.outcome == 'success'
+        run: |
+          mkdir -p "$RUNNER_TEMP/schemarepo" && cd "$RUNNER_TEMP/schemarepo"
+          git init -q
+          cp -r "$GITHUB_WORKSPACE/app/schemas/." .
+          git -c user.email=ci@users.noreply.github.com -c user.name=ci add .
+          git -c user.email=ci@users.noreply.github.com -c user.name=ci commit -qm "schemas: $GITHUB_SHA" || echo "schema 无变化"
+          git tag -f room-schemas
+          git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
+          git push -f origin refs/tags/room-schemas
+
       - name: 发布失败日志到 ci-logs 分支
         if: steps.build.outcome == 'failure'
         run: |

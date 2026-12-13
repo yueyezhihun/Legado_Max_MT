@@ -21,7 +21,7 @@ object DatabaseMigrations {
             migration_35_36, migration_36_37, migration_37_38, migration_38_39,
             migration_39_40, migration_40_41, migration_41_42, migration_42_43,
             migration_95_96, migration_96_97, migration_97_98, migration_98_99,
-            migration_99_100, migration_101_102, migration_104_105
+            migration_99_100, migration_101_102, migration_103_104, migration_104_105
         )
     }
 
@@ -699,6 +699,21 @@ object DatabaseMigrations {
     (exploreUrl is not null and trim(exploreUrl) <> '') hasExploreUrl, eventListener, bookSourceType
     from book_sources"""
             )
+        }
+    }
+
+    // =======================================================================
+    // 103 → 104：httpTTS 表新增可空列 audioDecode / audioJsonPath（JSON 音频解码）
+    // 原本是 AutoMigration(103, 104)。把库版本推到 105 之后就不行了：Room 生成
+    // AutoMigration(103, 104) 时需要 104.json 作为 diff 的目标 schema，而 104.json 是
+    // CI 构建产物、从未入库（仓库只到 103.json），于是 KSP 直接报
+    // "Schema '104.json' required for migration was not found"。改为手写等价迁移，
+    // 生成结果与 AutoMigration 一致：两个可空 TEXT 列，不带 DEFAULT。
+    // =======================================================================
+    private val migration_103_104 = object : Migration(103, 104) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE httpTTS ADD COLUMN audioDecode TEXT")
+            db.execSQL("ALTER TABLE httpTTS ADD COLUMN audioJsonPath TEXT")
         }
     }
 
