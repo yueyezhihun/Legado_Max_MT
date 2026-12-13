@@ -216,7 +216,8 @@ class BookSourceActivity :
             R.id.menu_group_manage -> showDialogFragment<GroupManageDialog>()
             R.id.menu_import_local -> importDoc.launch {
                 mode = HandleFileContract.FILE
-                allowExtensions = arrayOf("txt", "json", "js")
+                // xbs：香色闺阁二进制书源，少了这个后缀用户在文件选择器里根本选不中它
+                allowExtensions = arrayOf("txt", "json", "js", "xbs")
             }
 
             R.id.menu_import_onLine -> showImportDialog()

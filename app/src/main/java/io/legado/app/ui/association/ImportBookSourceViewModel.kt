@@ -17,6 +17,7 @@ import io.legado.app.help.http.decompressed
 import io.legado.app.help.http.newCallResponseBody
 import io.legado.app.help.http.okHttpClient
 import io.legado.app.help.source.SourceHelp
+import io.legado.app.help.xbs.isXbsSource
 import io.legado.app.model.RuleUpdate
 import io.legado.app.utils.inputStream
 import io.legado.app.utils.isAbsUrl
@@ -116,7 +117,11 @@ class ImportBookSourceViewModel(app: Application) : BaseViewModel(app) {
                 }
             }
             SourceHelp.insertBookSource(*selectSource.toTypedArray())
-            ContentProcessor.upReplaceRules()
+            // XBS 源没有 Legado 规则，不参与替换规则刷新；但只要本次导入了普通源就必须刷新，
+            // 否则它们的替换规则缓存会停留在上一次导入时的状态。
+            if (selectSource.none { it.isXbsSource() }) {
+                ContentProcessor.upReplaceRules()
+            }
         }.onFinally {
             finally.invoke()
         }
@@ -133,12 +138,14 @@ class ImportBookSourceViewModel(app: Application) : BaseViewModel(app) {
                 }
 
                 !isJsonLike && mText.isUri() -> {
-                    Uri.parse(mText).inputStream(context).getOrThrow().bufferedReader().use {
-                        readBookSourceImport(it, false, ::addSource) { }
+                    Uri.parse(mText).inputStream(context).getOrThrow().use {
+                        readBookSourceImportFromBytes(it, false, ::addSource) { }
                     }
                 }
 
-                // 粘贴内容：JSON、纯 JS 文本或 sourceUrls 包装都走同一个解析器
+                // 粘贴内容：JSON、纯 JS 文本或 sourceUrls 包装都走同一个解析器。
+                // 剪贴板给的是文本，二进制 .xbs 不可能出现在这里；本地 .xbs 文件会被上面的
+                // isUri 分支接住并走字节通路。
                 else -> StringReader(mText).use {
                     readBookSourceImport(it, true, ::addSource, ::importSourceUrl)
                 }
@@ -165,8 +172,8 @@ class ImportBookSourceViewModel(app: Application) : BaseViewModel(app) {
                 url(url)
             }
         }.decompressed().byteStream().use { inputS ->
-            // 网址返回的可能是 JSON 合集，也可能是一份 .js 单文件书源
-            readBookSourceImport(inputS.reader().buffered(), false, ::addSource) { }
+            // 网址返回的可能是 JSON 合集、一份 .js 单文件书源，或二进制的 .xbs
+            readBookSourceImportFromBytes(inputS, false, ::addSource) { }
         }
     }
 
