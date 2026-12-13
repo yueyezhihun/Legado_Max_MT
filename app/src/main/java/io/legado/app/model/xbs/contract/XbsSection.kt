@@ -9,7 +9,7 @@ import com.google.gson.JsonObject
  *
  * 香色源是**两级**结构，同一个键在两级的含义不同，实测语料（Lead 解密的 6 份真实源）证明：
  * - `httpHeaders` **两层都有**（源根 4 次、动作段 4 次），脚本里 `config.httpHeaders` 直接当对象用
- *   ⇒ 求值时要能合并，且动作段优先；
+ *   ⇒ 求值时按「动作段 > `moreKeys` > 源根」取第一个有值的，**整体覆盖、不合并**；
  * - `requestInfo` 每个动作都可能不同，且**实测 24/24 全是 `@js:` 规则串**，返回一个对象
  *   （`{'url': …, 'httpHeaders': …}`），不是字段包；
  * - `url` 与 `tocUrl` / `chapterListUrl` 是**分开的两件事**（详见 [XbsTopKeys]）。
@@ -35,10 +35,14 @@ interface XbsSection {
     fun rootRule(key: String): String?
 
     /**
-     * 两级 `httpHeaders` 合并后的结果（动作段优先）。
+     * 注入给 `@js` 的 `config.httpHeaders`（**整体覆盖，不合并**，见 [XbsRequestSpec]）。
      *
-     * 脚本里写的是 `config.httpHeaders`，所以这个方法是 `requestInfo` 求值时注入
-     * `config` 对象的依据 —— 两处必须用同一个合并规则，否则「请求头为什么没生效」会查很久。
+     * 取值链与 [XbsRequestSpec] 一致：`requestInfo` 返回的字典 > 动作段 > `moreKeys` > 源根，
+     * 取第一个有值的。**不要 merge 两级** —— iOS 明确写了「整体覆盖」，
+     * 书源要叠加顶层请求头时会自己在脚本里读 `config.httpHeaders`（语料 1447 处）。
+     *
+     * 两处（注入给 JS 的 `config`、以及最终 [XbsRequestSpec]）必须用同一条链，
+     * 否则「请求头为什么没生效」会查很久。
      */
     fun httpHeaders(): Map<String, String>
 
@@ -48,6 +52,17 @@ interface XbsSection {
      * 没有它就退化成「按 `searchUrl` 模板拼 URL」的老路子 —— 但香色源几乎不用那条路。
      */
     fun requestInfoRule(): String?
+
+    /**
+     * `moreKeys.removeHtmlKeys`：**保留 HTML（不清洗）的字段名单**。
+     *
+     * 名字起反了 —— 它不是「要移除 HTML 的键」，而是「**不要**移除 HTML 的键」
+     * （`Parse/XBSResponseParser.swift:6` 的注释原文：「`moreKeys.removeHtmlKeys` 是「保留 HTML」的字段名单
+     * （名字起反了，§11.3 第 10 条）」）。写反的后果是正文被提前剥标签，`@js` 拿不到隐藏属性。
+     *
+     * 值为换行分隔的字段名清单（源里常写成多行字符串）。
+     */
+    fun removeHtmlKeys(): Set<String>
 
     /**
      * 该动作段里的**全部键名**。
@@ -98,4 +113,20 @@ object XbsTopKeys {
 
     /** 子键集合：`requestFilters` / `removeHtmlKeys` / `pageSize` / `maxPage` …（`SPEC:868-897`）。 */
     const val MORE_KEYS = "moreKeys"
+}
+
+/**
+ * 解析阶段：香色的「两阶段 removeHtml」。
+ *
+ * - [Parse1]：`removeHtml = NO`，**原始 HTML 交给规则**。`chapterContent.content` 就走这一阶段，
+ *   香色源常用 `@js` 从原始片段里抠隐藏属性和加密参数，提前剥标签会让脚本拿不到东西
+ *   （规格陷阱 9，`STANDARREADER_2561_KERNEL_SPEC.md:1552`）。
+ * - [Parse2]：`removeHtml = YES`，清洗字符串字段的 HTML，但 **`moreKeys.removeHtmlKeys` 名单里的字段除外**
+ *   （`Action/XBSActionFormatter.swift:6`）。
+ *
+ * 由调用方（T6 的动作流水线）决定，不由规则层自己猜 —— 同一段规则在两阶段的结果本来就不同。
+ */
+enum class XbsParsePhase {
+    Parse1,
+    Parse2,
 }

@@ -10,7 +10,14 @@ package io.legado.app.model.xbs.contract
 class XbsRequestSpec(
     val url: String,
     /**
-     * 已合并两级的请求头（源根 + 动作段，动作段优先）。
+     * 请求头。**是「取第一个有值的」，不是两级合并**。
+     *
+     * iOS 源码 `Request/XBSRequest.swift:5-7`（文件头注释）写死了取值链：
+     * 「`requestInfo` 返回的字典 > 动作配置 > `moreKeys` > 书源顶层」取第一个有值的，
+     * 且 `httpHeaders` **也一样整体覆盖、不合并：书源要叠加顶层请求头，会自己在脚本里读 `config.httpHeaders`**。
+     *
+     * ⇒ 实现别自作聪明去 merge。真实源也确实这么干：语料里 `config.httpHeaders` 出现 1447 处，
+     * 脚本自己把顶层头拼进来。一旦内核也 merge，同一份头会被叠两遍或优先级倒挂。
      *
      * 属性名刻意叫 `httpHeaders` 而不是 `headers`：它必须与源里那个键、与脚本里的
      * `config.httpHeaders` **同名**，否则总有人要问「这个 headers 是不是那个 httpHeaders」。
@@ -20,8 +27,17 @@ class XbsRequestSpec(
     val method: String = "GET",
     /** 表单（`requestCreateType=1`）或原始 body（`=2`）的最终文本，已编码。 */
     val body: String? = null,
-    /** 请求体字符集名，如 `GB18030`。来源是 `requestParamsEncode` 的 NSStringEncoding 数值。 */
+    /** **请求体**字符集名，如 `GB18030`。来源是 `requestParamsEncode` 的 NSStringEncoding 数值。 */
     val charset: String? = null,
+    /**
+     * **响应**解码字符集名（`responseEncode`，`XBSRequest.swift:124`），与 [charset] 是两件事。
+     *
+     * 契约最初漏了这个字段 —— 没有它，请求层只能靠嗅探猜响应编码，而原生根本没有嗅探：
+     * 显式 `responseEncode` → 否则 UTF-8 → 否则 GB18030 → 都失败才剥非法字节重试
+     * （`Network/XBSText.swift:58-68`）。语料里配 `responseEncode` 的源是 0 个，
+     * 所以走的就是这条兜底链，实现必须与它逐字一致，否则 GBK 站全变乱码。
+     */
+    val responseCharset: String? = null,
     /** `forbidCookie`：单次请求不带 Cookie（源级 CookieJar 不动）。 */
     val forbidCookie: Boolean = false,
     /** `requestDelay`：请求前等待毫秒。 */
@@ -64,7 +80,16 @@ enum class XbsResponseFormat {
     Data,
     FilePath,
 
-    /** 未配置或无法识别。规格里大多数 DOM 源不配这个键，此时按 HTML 处理。 */
+    /**
+     * 未配置或无法识别。**只解码成明文 `String`，不要当 HTML/JSON 再解析一次。**
+     *
+     * 原生 `default:` 分支就是 `XBSTextDecoder.decode(data, encoding:)` 然后直接返回文本
+     * （`Network/XBSResponseProcessor.swift:70-73`）。语料里 `书旗小说㉘.chapterContent` 就是
+     * `responseFormatType: ""`，它的 `@js` 直接 `String(result)` 拿正文 —— 正文明证。
+     *
+     * 契约最初写成「此时按 HTML 处理」是错的：那会让这条 `@js` 收到一个被解析过的对象，
+     * `String(result)` 变成 `[object Object]`。
+     */
     Unknown,
 }
 
@@ -116,7 +141,8 @@ class XbsRawResponse(
 fun interface XbsRequestInfoEvaluator {
 
     /**
-     * @param section 当前动作段（提供 `config.host` / `httpHeaders` 两级合并结果）。
+     * @param section 当前动作段（`config` 对象的来源：`host` / `httpHeaders` 等，
+     *   取值链是「`requestInfo` 返回的字典 > 动作配置 > `moreKeys` > 书源顶层」，见 [XbsRequestSpec]）。
      * @param params 与 `@js:` 规则同一份参数（`params.queryInfo` 等，见 [XbsJsParams]）。
      */
     suspend fun buildRequestInfo(section: XbsSection, params: XbsJsParams): XbsRequestSpec
