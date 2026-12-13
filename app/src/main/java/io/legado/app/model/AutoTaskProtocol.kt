@@ -235,6 +235,15 @@ object AutoTaskProtocol {
             .setAutoCancel(true)
             .setOnlyAlertOnce(true)
             .build()
+        // 与 notify() 同上：lint 只认方法内的直接检查，这里就地判断，没权限就别投递（会被静默丢弃）
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
         NotificationManagerCompat.from(context).notify(notifyId, notification)
     }
 
