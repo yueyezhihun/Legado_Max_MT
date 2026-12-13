@@ -86,6 +86,7 @@ class XbsJsParams(
             queryInfoJson: String? = null,
             lastResponseJson: String? = null,
             filtersJson: String? = null,
+            filter: String? = null,
             responseUrl: String? = null,
             bookJson: String? = null,
             chapterVariablesJson: String? = null,
@@ -108,6 +109,7 @@ class XbsJsParams(
             if (!queryInfoJson.isNullOrBlank()) raw(XbsParamsKeys.QUERY_INFO, queryInfoJson)
             if (!lastResponseJson.isNullOrBlank()) raw(XbsParamsKeys.LAST_RESPONSE, lastResponseJson)
             if (!filtersJson.isNullOrBlank()) raw(XbsParamsKeys.FILTERS, filtersJson)
+            text(XbsParamsKeys.FILTER, filter)
             text(XbsParamsKeys.RESPONSE_URL, responseUrl)
             if (!bookJson.isNullOrBlank()) raw(XbsParamsKeys.BOOK, bookJson)
             if (!chapterVariablesJson.isNullOrBlank()) {
@@ -164,6 +166,13 @@ object XbsParamsKeys {
 
     /** 对象。多组筛选的选择，`moreKeys.requestFilters` 的值。 */
     const val FILTERS = "filters"
+
+    /**
+     * 单个筛选值（`params.filter`），与 [FILTERS] 不是同一件东西：
+     * 后者是「各筛选组的选择」对象，前者是当前命中的那一个字符串。
+     * 单测语料 95txt 里 `params.filter` 出现 38 处，多写在 URL 拼接里，故单列一个键。
+     */
+    const val FILTER = "filter"
 
     const val RESPONSE_URL = "responseUrl"
 

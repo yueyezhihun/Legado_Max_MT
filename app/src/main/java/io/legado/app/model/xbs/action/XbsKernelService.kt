@@ -213,11 +213,12 @@ class XbsKernelService(
                 val parsedTitle = textOf(rules.evaluate(doc, doc, section.rule("title").orEmpty(), section, params))
                 if (parsedTitle.isNotEmpty()) firstTitle = parsedTitle
             }
-            bodies.add(textOf(rules.evaluate(doc, doc, section.rule(XbsNormalRuleKeys.CONTENT).orEmpty(), section, params)))
+            // 正文走 evaluateContent 而不是 evaluate：剥不剥 HTML 必须由规则层按
+            // 「阶段 + moreKeys.removeHtmlKeys 白名单」判（Parse1 一律不剥、正文在 Parse2 一律剥）。
+            // 在这里自己判会漏掉源级 removeHtmlRegex，且与列表页口径分叉。
+            bodies.add(rules.evaluateContent(doc, doc, section, params))
             lastContent = bodies.last()
-            lastNext = textOf(
-                rules.evaluate(doc, doc, section.rule(XbsNormalRuleKeys.NEXT_PAGE_URL).orEmpty(), section, params),
-            )
+            lastNext = rules.evaluateNextPageUrl(doc, doc, section, params).orEmpty()
             next = lastNext
         }
         val content = bodies.filter { it.isNotEmpty() }.joinToString(CONTENT_JOINER)

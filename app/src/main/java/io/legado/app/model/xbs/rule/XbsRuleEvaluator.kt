@@ -101,6 +101,85 @@ class XbsRuleEvaluator(
     // ── 各指令实现 ───────────────────────────────────────────────────────
 
     /**
+     * 取一个字段的最终文本 —— **M2 正文链路的主入口**。
+     *
+     * 三件事，顺序不能换：
+     * 1. 用 `section.rule(key)` 取规则原文（动作段 > 源根；没有就是空串）；
+     * 2. 走 [evaluate] 的指令链；
+     * 3. **按阶段与白名单决定要不要剥 HTML**（[XbsNormalRuleKeys.shouldRemoveHtml]）。
+     *
+     * 第 3 步为什么必须在这里、而不是让调用方自己判：调用方拿到的是「已经算完的字符串」，
+     * 它没有 `section`、也没有 `phase`，一旦让它猜，就会出现「列表页剥了、正文没剥」这种
+     * 只在某些源上暴露的差异。
+     *
+     * @return 永不为 `null`；规则缺失 / 求值落空 / 命中白名单之外的空结果时是空串。
+     */
+    suspend fun evaluateField(
+        root: XbsDocument,
+        node: XbsNode,
+        key: String,
+        section: XbsSection,
+        params: XbsJsParams,
+        phase: XbsParsePhase,
+    ): String {
+        val rule = section.rule(key)
+        if (rule.isNullOrBlank()) return ""
+        val text = textOf(evaluate(root, node, rule, section, params, phase))
+        if (text.isEmpty()) return ""
+        if (!XbsNormalRuleKeys.shouldRemoveHtml(key, section, phase)) return text
+        return XbsHtmlStripper.strip(text, customTagRegex(section))
+    }
+
+    /**
+     * 正文的便捷入口：等价于 `evaluateField(..., key = content, ...)`。
+     *
+     * 默认 [XbsParsePhase.Parse2] —— 正文**必须**在清洗之后再交给排版，
+     * 否则读者看到的是满屏 `<br>`。`Parse1` 只用于「正文里还要再抠一次数据」的源。
+     */
+    suspend fun evaluateContent(
+        root: XbsDocument,
+        node: XbsNode,
+        section: XbsSection,
+        params: XbsJsParams,
+        phase: XbsParsePhase = XbsParsePhase.Parse2,
+    ): String = evaluateField(
+        root = root,
+        node = node,
+        key = XbsNormalRuleKeys.CONTENT,
+        section = section,
+        params = params,
+        phase = phase,
+    )
+
+    /**
+     * 正文/目录的分页「下一页」。
+     *
+     * 只做取值与规范化（空白 → `null`），**判断题留给 T4 的 `XbsPagination`**：
+     * 以 `#` 开头的伪链接要原样返回，让聚合层按 `HashSentinel` 终止 ——
+     * 规则层如果自己把 `#` 吃掉，聚合层就再也分不清「没有下一页」和「本页是尾页伪链接」。
+     */
+    suspend fun evaluateNextPageUrl(
+        root: XbsDocument,
+        node: XbsNode,
+        section: XbsSection,
+        params: XbsJsParams,
+    ): String? {
+        val rule = section.rule(XbsNormalRuleKeys.NEXT_PAGE_URL)
+        if (rule.isNullOrBlank()) return null
+        val text = textOf(evaluate(root, node, rule, section, params, XbsParsePhase.Parse1))
+        return text.ifBlank { null }
+    }
+
+    /**
+     * 源级自定义剥标签正则（规格 `:668`）。
+     *
+     * 只从**源根**读，不从动作段读：它是清洗策略而不是字段规则，
+     * 一个源里各动作共用一套；按动作段覆盖只会让「同一个正文在两个入口清洗方式不同」。
+     */
+    private fun customTagRegex(section: XbsSection): String? =
+        section.rootRule("removeHtmlRegex")?.takeIf { it.isNotBlank() }
+
+    /**
      * 单路径求值。
      *
      * JSON 文档走斜杠/标准 JSONPath；DOM 文档走 [XbsNode.select]。
