@@ -397,6 +397,8 @@
     <string name="page_anim_simulation">模擬</string>
     <string name="page_anim_scroll">滾動</string>
     <string name="page_anim_none">無動畫</string>
+    <string name="page_anim_light_wipe">光掃</string>
+    <string name="page_anim_water_ripple">水波</string>
     <string name="disable_manga_page_anim">禁用翻頁動畫</string>
     <string name="up_change_source_last_chapter_t">後台更新換源最新章節</string>
     <string name="up_change_source_last_chapter_s">開啟則會在軟體打開1分鐘後開始更新</string>
@@ -993,6 +995,11 @@
     <string name="crash_log">當機日誌</string>
     <string name="use_zh_layout">使用自訂中文分行</string>
     <string name="allow_punct_at_line_start">標點允許出現在行首</string>
+    <string name="typeset_style">排版檔位</string>
+    <string name="typeset_style_summary">精排：標點擠壓、推入式避頭尾、頁底對齊</string>
+    <string name="typeset_style_classic">經典</string>
+    <string name="typeset_style_refined">精排</string>
+    <string name="typeset_style_advanced">進階排版</string>
     <string name="image_style">圖片樣式</string>
     <string name="system_tts">系統TTS</string>
     <string name="export_type">匯出格式</string>

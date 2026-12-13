@@ -30,11 +30,13 @@ import io.legado.app.ui.book.read.ContentEditDialog
 import io.legado.app.ui.book.read.page.api.DataSource
 import io.legado.app.ui.book.read.page.delegate.CoverPageDelegate
 import io.legado.app.ui.book.read.page.delegate.HorizontalPageDelegate
+import io.legado.app.ui.book.read.page.delegate.LightWipePageDelegate
 import io.legado.app.ui.book.read.page.delegate.NoAnimPageDelegate
 import io.legado.app.ui.book.read.page.delegate.PageDelegate
 import io.legado.app.ui.book.read.page.delegate.ScrollPageDelegate
 import io.legado.app.ui.book.read.page.delegate.SimulationPageDelegate
 import io.legado.app.ui.book.read.page.delegate.SlidePageDelegate
+import io.legado.app.ui.book.read.page.delegate.WaterRipplePageDelegate
 import io.legado.app.ui.book.read.page.entities.PageDirection
 import io.legado.app.ui.book.read.page.entities.TextChapter
 import io.legado.app.ui.book.read.page.entities.TextLine
@@ -752,6 +754,14 @@ class ReadView(context: Context, attrs: AttributeSet) :
 
             PageAnim.scrollPageAnim -> if (pageDelegate !is ScrollPageDelegate) {
                 pageDelegate = ScrollPageDelegate(this)
+            }
+
+            PageAnim.lightWipePageAnim -> if (pageDelegate !is LightWipePageDelegate) {
+                pageDelegate = LightWipePageDelegate(this)
+            }
+
+            PageAnim.waterRipplePageAnim -> if (pageDelegate !is WaterRipplePageDelegate) {
+                pageDelegate = WaterRipplePageDelegate(this)
             }
 
             else -> if (pageDelegate !is NoAnimPageDelegate) {
