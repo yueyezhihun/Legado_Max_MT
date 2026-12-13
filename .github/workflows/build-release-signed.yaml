@@ -42,32 +42,51 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: 写入签名密钥
+      - name: 校验并写入签名密钥
         env:
           KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RAW_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RAW_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RAW_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: |
-          if [ -z "$KEYSTORE_BASE64" ]; then
-            echo "缺少 secret: RELEASE_KEYSTORE_BASE64（签名密钥的 base64）" >&2
-            exit 1
-          fi
-          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/mtsk-release.jks"
-          echo "密钥已写入，大小 $(stat -c%s "$RUNNER_TEMP/mtsk-release.jks") 字节"
+          set -euo pipefail
+          # 在网页上手填 secret 很容易带上换行/空格，这里统一清洗，避免 KeytoolException
+          KS_B64=$(printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n ')
+          STORE_PASS=$(printf '%s' "$RAW_STORE_PASSWORD" | tr -d '\r\n')
+          KEY_ALIAS=$(printf '%s' "$RAW_KEY_ALIAS" | tr -d '\r\n ')
+          KEY_PASS=$(printf '%s' "$RAW_KEY_PASSWORD" | tr -d '\r\n')
+
+          if [ -z "$KS_B64" ]; then echo "缺少 secret: RELEASE_KEYSTORE_BASE64" >&2; exit 1; fi
+          printf '%s' "$KS_B64" | base64 -d > "$RUNNER_TEMP/mtsk-release.jks"
+
+          echo "解码后大小: $(stat -c%s "$RUNNER_TEMP/mtsk-release.jks") 字节（本地应为 4356）"
+          echo "sha256: $(sha256sum "$RUNNER_TEMP/mtsk-release.jks" | cut -d' ' -f1)"
+          echo "应为  : e9302f507789296db659584abd4092c768bc559cae69635fd13955381411e78b"
+          echo "密码长度: store=${#STORE_PASS} key=${#KEY_PASS}  alias=[$KEY_ALIAS]"
+
+          # 先本地验一次密钥，报错信息比 AGP 的 "Failed to read key: null" 清楚得多
+          keytool -list -keystore "$RUNNER_TEMP/mtsk-release.jks" -storepass "$STORE_PASS" > "$RUNNER_TEMP/keytool.txt" 2>&1 \
+            || { tail -5 "$RUNNER_TEMP/keytool.txt" >&2; exit 1; }
+          tail -4 "$RUNNER_TEMP/keytool.txt"
+
+          {
+            echo "SIGN_STORE_FILE=$RUNNER_TEMP/mtsk-release.jks"
+            echo "SIGN_STORE_PASS=$STORE_PASS"
+            echo "SIGN_KEY_ALIAS=$KEY_ALIAS"
+            echo "SIGN_KEY_PASS=$KEY_PASS"
+          } >> "$GITHUB_ENV"
 
       - name: Build Signed Release APK
         id: build
         continue-on-error: true
-        env:
-          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
-          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
-          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: |
           chmod +x gradlew
           set -o pipefail
           ./gradlew assembleAppMaxRelease \
-            -PRELEASE_STORE_FILE="$RUNNER_TEMP/mtsk-release.jks" \
-            -PRELEASE_STORE_PASSWORD="$RELEASE_STORE_PASSWORD" \
-            -PRELEASE_KEY_ALIAS="$RELEASE_KEY_ALIAS" \
-            -PRELEASE_KEY_PASSWORD="$RELEASE_KEY_PASSWORD" \
+            -PRELEASE_STORE_FILE="$SIGN_STORE_FILE" \
+            -PRELEASE_STORE_PASSWORD="$SIGN_STORE_PASS" \
+            -PRELEASE_KEY_ALIAS="$SIGN_KEY_ALIAS" \
+            -PRELEASE_KEY_PASSWORD="$SIGN_KEY_PASS" \
             --parallel --daemon --stacktrace 2>&1 | tee "$RUNNER_TEMP/build.log"
 
       - name: 发布失败日志到 ci-logs tag
