@@ -178,6 +178,7 @@ class XbsJsRequestInfoEvaluatorTest {
 
         override fun removeHtmlKeys(): Set<String> = emptySet()
 
+        override fun moreKeys(): com.google.gson.JsonObject? = null
         override fun actionKeys(): Set<String> = actionConfigObject.keySet()
 
         override fun actionConfig(): JsonObject = actionConfigObject

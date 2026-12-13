@@ -79,6 +79,57 @@ class XbsSourceConfig(
     fun section(action: XbsAction): XbsSection =
         XbsSectionImpl(action, action(action) ?: EMPTY_OBJECT, config())
 
+    /**
+     * 二级动作（目前只有 [XbsAction.BookWorld]）的**分类名**，顺序照原版书城。
+     *
+     * 排序对位 `XBSSource.categoryOrder(of:)`（`mtsk/Core/XBSKernel/Model/XBSSource.swift:125-136`）：
+     * 1. 先按名字升序 —— 原版从 `NSJSONSerialization` 出来本来就是无序字典，名字序是最稳的基线；
+     * 2. **只有首个分类带 `_sIndex`**（官方编辑器保存时会统一写入）才改按 `_sIndex` 升序，
+     *    缺的当 0，同序号保持名字序（结果稳定、可单测）。
+     *
+     * 为什么判「首个」而不是「任意一个」：只有部分分类带 `_sIndex` 说明这份源是手写的，
+     * 此时按 `_sIndex` 排会把手写顺序打乱，反而不如名字序。
+     */
+    fun worldCategories(): List<String> {
+        val world = action(XbsAction.BookWorld) ?: return emptyList()
+        val names = world.entrySet()
+            .filter { it.value.isJsonObject }
+            .map { it.key }
+            .sorted()
+        if (names.isEmpty()) return emptyList()
+        if (sIndex(world.getAsJsonObject(names.first())) == null) return names
+        return names
+            .withIndex()
+            .sortedWith(compareBy({ sIndex(world.getAsJsonObject(it.value)) ?: 0 }, { it.index }))
+            .map { it.value }
+    }
+
+    /**
+     * 发现页某个分类的动作段视图（`config.bookWorld.<category>`）。
+     *
+     * 分类不存在返回 `null` 而不是空段：调用方（发现页路由）要能区分「源里没这个分类」
+     * 与「分类存在但规则为空」，前者是用户点了不该出现的东西，后者才是源的问题。
+     *
+     * 注意这里的 `host` / `moreKeys` / `httpHeaders` 都取**分类自己那份**
+     * （`mtsk/.../XBSSource.swift:188-194` 的 `setting(_:)`：动作字典顶层优先，其次 `moreKeys`），
+     * 95txt 的 `pageSize` / `maxPage` / `requestFilters` 就写在分类的 `moreKeys` 里。
+     */
+    fun worldCategorySection(category: String): XbsSection? {
+        val world = action(XbsAction.BookWorld) ?: return null
+        val element = world.get(category) ?: return null
+        val section = element.takeIf { it.isJsonObject }?.asJsonObject ?: return null
+        return XbsSectionImpl(XbsAction.BookWorld, section, config())
+    }
+
+    /** 分类配置上的 `_sIndex`（官方编辑器写入的展示序号）；没有或不是整数返回 `null`。 */
+    private fun sIndex(category: JsonObject): Int? {
+        val element = category.get("_sIndex") ?: return null
+        if (!element.isJsonPrimitive) return null
+        val primitive = element.asJsonPrimitive
+        if (!primitive.isNumber && !primitive.isString) return null
+        return runCatching { primitive.asInt }.getOrNull()
+    }
+
     companion object {
         private val EMPTY_OBJECT = JsonObject()
 

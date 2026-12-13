@@ -14,7 +14,6 @@ import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.help.http.StrResponse
 import io.legado.app.help.source.exploreInfoMapList
 import io.legado.app.help.source.getBookType
-import io.legado.app.model.xbs.XBS_NEEDS_KERNEL_MESSAGE
 import io.legado.app.model.xbs.isXbsSource
 import io.legado.app.model.Debug
 import io.legado.app.model.jsSource.JsSourceBook
@@ -58,23 +57,6 @@ import kotlin.coroutines.CoroutineContext
  */
 @Suppress("MemberVisibilityCanBePrivate")
 object WebBook {
-
-    /**
-     * 发现页守卫：XBS 的 `bookWorld`（三层筛选 + `%@filter` 模板）排在 M3，暂不路由到内核。
-     *
-     * 搜索 / 详情 / 目录 / 正文已经走 [XbsWebBook]，本方法只剩这一处调用点。
-     *
-     * **必须在每个入口的第一条语句调用**，且务必排在 `isJsSource()` 和
-     * `getSearchRule()` / `getExploreRule()` / `getBookInfoRule()` / `getTocRule()` /
-     * `getContentRule()` 这些 getter 之前 —— 那些 getter 在规则为 null 时**会 new 一个
-     * 空规则对象并回写到书源上**，一次调用就把 XBS 源永久污染成「规则为空的普通源」，
-     * 而且脏数据已经进库，不可逆。
-     */
-    private fun requireNotXbsSource(bookSource: BookSource) {
-        if (bookSource.isXbsSource()) {
-            throw NoStackTraceException(XBS_NEEDS_KERNEL_MESSAGE)
-        }
-    }
 
     /**
      * 搜索书籍（异步回调方式）
@@ -226,7 +208,12 @@ object WebBook {
         page: Int? = 1,
     ): ArrayList<SearchBook> {
         FlowLogRecorder.setOperation(bookSource.bookSourceUrl, "发现")
-        requireNotXbsSource(bookSource)
+        // XBS 源的发现页走内核的 `bookWorld`：分类与筛选由 `exploreUrl`（导入时合成）驱动，
+        // 请求参数由 XbsExploreSynthesizer 从芯片选择翻回 `params.filter` / `params.filters`。
+        // 这条判定必须排在 `isJsSource()` 与任何规则 getter 之前（getter 会把空规则写回源）。
+        if (bookSource.isXbsSource()) {
+            return XbsWebBook.exploreAwait(bookSource, url, page)
+        }
         if (bookSource.isJsSource()) {
             return JsSourceBook.exploreAwait(bookSource, url, page)
         }

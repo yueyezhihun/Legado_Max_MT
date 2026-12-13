@@ -69,6 +69,16 @@ interface XbsSection {
     fun removeHtmlKeys(): Set<String>
 
     /**
+     * 该动作段的 `moreKeys` 子树（`requestFilters` / `pageSize` / `maxPage` /
+     * `removeHtmlKeys` / `legadoDisplayName` …）；两级都没有时返回 `null`。
+     *
+     * 取值链是 **动作段 > 源根**（`mtsk/Core/XBSKernel/Model/XBSSource.swift:188-194`
+     * 的 `setting(_:)`）。暴露这一层是因为发现页要靠 `moreKeys.maxPage` 决定「还翻不翻页」，
+     * 而它不在 23 个规则键之列。
+     */
+    fun moreKeys(): JsonObject?
+
+    /**
      * 该动作段里的**全部键名**。
      *
      * 留这个逃生口是为了 T2/T6 遇到语料里的新键时不至于「必须改契约才能继续」：

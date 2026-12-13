@@ -70,21 +70,30 @@ class XbsKernelService(
         )
         return try {
             val doc = fetchDocument(section, params, report, STAGE_SEARCH)
-            XbsSearchResult(items = parseList(doc, section, params, report, STAGE_SEARCH), report = report)
+            XbsSearchResult(
+                items = parseList(doc, section, params, report, STAGE_SEARCH),
+                report = report.collectFallback(),
+            )
         } catch (e: XbsJsFallbackRequiredException) {
             report.jsFallbackReason = e.reason
-            XbsSearchResult(emptyList(), report)
+            XbsSearchResult(emptyList(), report.collectFallback())
         }
     }
 
     // ── 发现页 ──────────────────────────────────────────────────────────
 
     /**
-     * 对应 `XBSKernel.swift:61-68`。
+     * 对应 `XBSKernel.swift:61-68`（`XBSKernelService.swift:147-160`）。
      *
-     * M3 才完整：内核给脚本注入的 `params.filter` / `params.actionID` / `params.offset`
-     * 还没接（见 analysis/14-xbs-js-bridge.md §10.6），这里只走「分类名当关键字」这条路，
-     * 让发现页在只有单层 moreKeys 的源上能用；多条件筛选等 M3 再补。
+     * 与搜索的**唯一区别**是「段从哪来」：发现页的规则不在 `config.bookWorld` 上，
+     * 而在 `config.bookWorld.<分类名>` 这一段（二级动作，`XBSSource.categories(of:)`）。
+     * 所以分类不存在时必须明确报错 —— 用户点了不该有的分类，与「源里这个分类没规则」
+     * 是两件事，静默返回空列表会把两者混成「发现页没书」。
+     *
+     * 参数注入照 iOS：`filterValue` → `params.filter`（`%@filter` 模板的单值），
+     * `filters` → `params.filters`（多组筛选，脚本里 `params.filters.category` 这种写法）。
+     * 95txt 的 `requestInfo` 就是「先读 `params.filter`，没有再读 `params.filters.category`」，
+     * **两条链都要喂**，只喂一个会让另一批源拼出错误 URL。
      */
     override suspend fun bookWorld(
         source: XbsSourceConfig,
@@ -94,21 +103,37 @@ class XbsKernelService(
         page: Int,
     ): XbsSearchResult {
         val report = XbsRunReport()
-        val section = source.section(XbsAction.BookWorld)
-        if (!filterValue.isNullOrBlank() || filters.isNotEmpty()) {
-            report.error("发现页筛选待 M3 接入（filterValue=$filterValue, filters=${filters.size}）")
+        val section = source.worldCategorySection(category)
+        if (section == null) {
+            report.error("源里没有发现页分类「$category」")
+            return XbsSearchResult(emptyList(), report.collectFallback())
+        }
+        val maxPage = section.moreKeys()?.get("maxPage")
+            ?.takeIf { it.isJsonPrimitive }
+            ?.let { runCatching { it.asInt }.getOrNull() }
+        if (maxPage != null && page > maxPage) {
+            // 香色源的 `moreKeys.maxPage` 是源自己声明的上限（95txt = 3）。
+            // 超了要**明确**停下并在报告里留痕：继续请求只会换回一页重复数据，
+            // 用户看到的是「发现页翻不动」，而我们这边要能解释为什么。
+            report.step("$STAGE_WORLD:page=$page>maxPage=$maxPage")
+            return XbsSearchResult(emptyList(), report.collectFallback())
         }
         val params = XbsJsParams.of(
             configJson = section.configJson(),
             keyWord = category,
             pageIndex = page,
+            filter = filterValue,
+            filtersJson = filtersJsonOf(filters),
         )
         return try {
             val doc = fetchDocument(section, params, report, STAGE_WORLD)
-            XbsSearchResult(items = parseList(doc, section, params, report, STAGE_WORLD), report = report)
+            XbsSearchResult(
+                items = parseList(doc, section, params, report, STAGE_WORLD),
+                report = report.collectFallback(),
+            )
         } catch (e: XbsJsFallbackRequiredException) {
             report.jsFallbackReason = e.reason
-            XbsSearchResult(emptyList(), report)
+            XbsSearchResult(emptyList(), report.collectFallback())
         }
     }
 
@@ -130,10 +155,13 @@ class XbsKernelService(
         return try {
             val doc = fetchDocument(section, params, report, STAGE_DETAIL)
             // 详情页的所有字段都在文档根上求值（没有 list 一说）
-            XbsDetailResult(book = parseFields(doc, doc, section, params), report = report)
+            XbsDetailResult(
+                book = parseFields(doc, doc, section, params),
+                report = report.collectFallback(),
+            )
         } catch (e: XbsJsFallbackRequiredException) {
             report.jsFallbackReason = e.reason
-            XbsDetailResult(emptyMap(), report)
+            XbsDetailResult(emptyMap(), report.collectFallback())
         }
     }
 
@@ -160,10 +188,10 @@ class XbsKernelService(
                 val url = item["url"] ?: item["detailUrl"] ?: ""
                 XbsChapterItem(title = title, url = url)
             }
-            XbsChapterListResult(chapters = chapters, report = report)
+            XbsChapterListResult(chapters = chapters, report = report.collectFallback())
         } catch (e: XbsJsFallbackRequiredException) {
             report.jsFallbackReason = e.reason
-            XbsChapterListResult(emptyList(), report)
+            XbsChapterListResult(emptyList(), report.collectFallback())
         }
     }
 
@@ -229,8 +257,22 @@ class XbsKernelService(
             title = firstTitle,
             content = content,
             nextPageUrl = next.takeIf { it.isNotEmpty() && !it.startsWith("#") },
-            report = report,
+            report = report.collectFallback(),
         )
+    }
+
+    /**
+     * 收尾：把「本次某条规则降级到 V8 跑」的原因补进报告。
+     *
+     * 为什么必须在这里读：降级是**成功路径**（`Unsupported` → 备用运行时跑通），不会抛
+     * [XbsJsFallbackRequiredException]，所以 `catch` 分支里那几行赋值碰不到它。
+     * 不读的话报告看上去一切正常，实际慢了一两个数量级，线上排查会无从下手。
+     * 读一次就清零（[XbsRuleEvaluator.consumeFallbackReason]），不会串到下一个动作。
+     */
+    private fun XbsRunReport.collectFallback(): XbsRunReport = apply {
+        if (jsFallbackReason == null) {
+            jsFallbackReason = rules.consumeFallbackReason()
+        }
     }
 
     // ── 内部：请求 → 文档 ───────────────────────────────────────────────
@@ -326,6 +368,20 @@ class XbsKernelService(
         addProperty("content", content)
         addProperty("nextPageUrl", nextPageUrl)
     }.toString()
+
+    /**
+     * `params.filters`：多组筛选的 JSON。
+     *
+     * 键是**组名**（`requestFilters` 里那一行的组名，如 `category` / `状态`），
+     * 值是**源里声明的实际取值**（`玄幻::1` 里的 `1`，不是显示名 `玄幻`）。
+     * 空表返回 `null`，让脚本里 `params.filters` 是 `undefined` 而不是空的 `{}`——
+     * 香色源常写 `params.filters && params.filters.category`，空对象虽为真但取不到值，
+     * 与「没传」在行为上等价，而在 `typeof` 判断上不等价，宁可保持「没传」。
+     */
+    private fun filtersJsonOf(filters: Map<String, String>): String? {
+        if (filters.isEmpty()) return null
+        return JsonObject().apply { filters.forEach { (k, v) -> addProperty(k, v) } }.toString()
+    }
 
     private fun bookJsonOf(book: XbsBookDict): String? {
         if (book.isEmpty()) return null

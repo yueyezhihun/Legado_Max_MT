@@ -292,6 +292,7 @@ class XbsContentRuleTest {
         override fun rootRule(key: String): String? = rootRules[key]
         override fun httpHeaders(): Map<String, String> = emptyMap()
         override fun requestInfoRule(): String? = null
+        override fun moreKeys(): com.google.gson.JsonObject? = null
         override fun actionKeys(): Set<String> = rules.keys
         override fun actionConfig(): JsonObject = JsonObject()
         override fun rootConfig(): JsonObject = root

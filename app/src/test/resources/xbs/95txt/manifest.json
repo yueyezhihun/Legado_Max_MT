@@ -22,5 +22,12 @@
     "file": "/Users/mantou/Documents/idea/xiangseSkill/tools/verification/samples/95txt/chapterContent.html",
     "ok": true,
     "bytes": 22515
+  },
+  "bookWorld": {
+    "url": "https://www.95txt.com/fenlei/1/1/",
+    "file": "app/src/test/resources/xbs/95txt/bookWorld.html",
+    "ok": true,
+    "synthetic": true,
+    "note": "合成夹具，不是抓包：真站该 URL 现返 307 到 WAF 验证码页。只保留发现页规则命中的结构与属性，见文件头注释。"
   }
 }

@@ -9,6 +9,7 @@ import io.legado.app.model.xbs.contract.XbsParsePhase
 import io.legado.app.model.xbs.contract.XbsSection
 import io.legado.app.model.xbs.contract.XbsSelectorExecutor
 import java.security.MessageDigest
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * 规则求值器：把一个节点 + 一条规则原文，算出字段值。
@@ -49,7 +50,39 @@ import java.security.MessageDigest
 class XbsRuleEvaluator(
     private val selectors: XbsSelectorExecutor,
     private val jsRuntime: XbsJsRuntime,
+    /**
+     * 备用 JS 运行时（WebView/V8 逃生通道），默认 `null` = 关闭降级。
+     *
+     * 默认值必须是 `null`：主路（Rhino）能跑绝大多数规则，只有明确接了逃生通道的场景
+     * 才该把一条 `@js:` 送进第二个引擎 —— 那里每次调用都贵得多，而且两端引擎的差异
+     * 会让「同一个源在两台设备上算出不同的值」这种最难查的问题出现。
+     *
+     * 只认契约 [XbsJsRuntime]，本类不认识它的具体实现。
+     */
+    private val fallbackJsRuntime: XbsJsRuntime? = null,
 ) {
+
+    /**
+     * 最近一次「已降级到备用运行时」的原因，供上层写进 `XbsRunReport.jsFallbackReason`。
+     *
+     * `@Volatile`：一次动作的求值可能落在不同线程（协程调度），上层读完即清。
+     */
+    @Volatile
+    private var fallbackReason: String? = null
+
+    /**
+     * 读走并清空降级原因；没有降级过返回 `null`。
+     *
+     * **读后清空**是刻意的：上层在一段动作结束后取一次就够了，若不清空，下一段动作
+     * 会继承上一段的「降级过」标记，用户看到的是一个早已修好的告警。
+     * 一次动作里多次降级只保留**第一条** —— 真正要传达的信息是「这个源在 Rhino 上跑不完整」，
+     * 而不是逐条列举哪几条规则走了慢路径。
+     */
+    fun consumeFallbackReason(): String? {
+        val reason = fallbackReason ?: return null
+        fallbackReason = null
+        return reason
+    }
 
     /**
      * 求值一条规则。
@@ -96,7 +129,7 @@ class XbsRuleEvaluator(
                 }
 
                 is XbsRuleCommand.Js -> {
-                    result = runJs(node, command.body, section, params, result, index)
+                    result = runJs(node, command.body, section, params, result, index, key)
                 }
             }
         }
@@ -327,6 +360,7 @@ class XbsRuleEvaluator(
         params: XbsJsParams,
         previous: Any?,
         index: Int,
+        key: String,
     ): Any? {
         val third = when {
             previous != null -> previous
@@ -334,10 +368,50 @@ class XbsRuleEvaluator(
             else -> null // 约定：null 表示「第 3 参不传」，由 JS 运行时物化成 undefined
         }
         val callParams = XbsJsParams(params.configJson, params.paramsJson, third)
-        return when (val outcome = jsRuntime.evalRule(jsFunctionName(section, body), body, callParams)) {
-            is XbsJsResult.Value -> outcome.value
-            is XbsJsResult.Unsupported -> throw XbsJsFallbackRequiredException(outcome.reason)
+        val functionName = jsFunctionName(section, body)
+
+        val unsupported = when (val primary = jsRuntime.evalRule(functionName, body, callParams)) {
+            is XbsJsResult.Value -> return primary.value
+            // **只有 `Unsupported` 才是降级信号**。脚本自己 throw 是源的问题，
+            // 换 V8 跑一样错，那种异常在主运行时调用处就抛出去了，不会走到这里。
+            is XbsJsResult.Unsupported -> primary
         }
+
+        // 没有备用运行时：与引入降级之前**逐字节一致**（reason 原样上抛）。
+        val fallback = fallbackJsRuntime
+            ?: throw XbsJsFallbackRequiredException(unsupported.reason)
+
+        val retry = try {
+            fallback.evalRule(functionName, body, callParams)
+        } catch (e: CancellationException) {
+            throw e // 取消不是失败，绝不能包成「两条路都不支持」
+        } catch (e: Throwable) {
+            throw XbsJsFallbackRequiredException(
+                "主运行时与备用运行时都不支持：「$key」" +
+                    "主=${unsupported.reason}；备用=${e.message ?: e.javaClass.simpleName}"
+            )
+        }
+        return when (retry) {
+            is XbsJsResult.Value -> {
+                recordFallbackReason(key, unsupported.reason)
+                retry.value
+            }
+
+            // 两条路都不行时，**两边的原因都要带上**：只报主运行时的，
+            // 用户分不清「引擎不支持」和「脚本本身写错」，也就不知道该换源还是升级 App。
+            is XbsJsResult.Unsupported -> throw XbsJsFallbackRequiredException(
+                "主运行时与备用运行时都不支持：「$key」" +
+                    "主=${unsupported.reason}；备用=${retry.reason}"
+            )
+        }
+    }
+
+    /** 只记第一条：一次动作里多次降级，用户需要知道的是「这个源在 Rhino 上跑不完整」。 */
+    private fun recordFallbackReason(key: String, primaryReason: String) {
+        if (fallbackReason != null) return
+        val label = key.ifEmpty { "?" }
+        fallbackReason =
+            "「$label」在 Rhino 侧不受支持（原因：${primaryReason.take(80)}），已改用 V8 执行"
     }
 
     // ── 工具 ────────────────────────────────────────────────────────────

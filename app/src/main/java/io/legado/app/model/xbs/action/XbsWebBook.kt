@@ -10,6 +10,7 @@ import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.book.BookHelp
 import io.legado.app.help.book.addType
 import io.legado.app.help.book.removeAllBookType
+import io.legado.app.help.source.exploreInfoMapList
 import io.legado.app.help.source.getBookType
 import io.legado.app.model.Debug
 import io.legado.app.model.xbs.contract.XbsBookDict
@@ -63,6 +64,55 @@ object XbsWebBook {
         if (filter != null) books.removeAll { !filter(it.name, it.author, it.kind) }
         throwIfSilentlyEmpty(source, "搜索", result.items, result.report)
         Debug.log(source.bookSourceUrl, "◇XBS 源搜索完成，共${books.size}条")
+        return books
+    }
+
+    /**
+     * 发现页（`bookWorld`）。
+     *
+     * `url` 是导入时由 [XbsExploreSynthesizer.exploreUrlJson] 合成进 `exploreUrl` 的分类伪协议，
+     * 一路由 `WebBook.exploreBookAwait` 原样传下来；用户的筛选芯片选择在
+     * `exploreInfoMapList[sourceUrl]` 里（Legado 的发现页自己维护），这里只读不写。
+     *
+     * 只有**分类**走 url，页码走 `page`：香色 `bookWorld` 的翻页是 `params.pageIndex`，
+     * 由内核负责，url 里不带页码，这样用户切分类时不会残留上一页。
+     */
+    suspend fun exploreAwait(
+        source: BookSource,
+        url: String,
+        page: Int? = 1,
+    ): ArrayList<SearchBook> {
+        val config = configOf(source)
+        val ui = XbsExploreSynthesizer.build(config)
+            ?: throw NoStackTraceException("该 XBS 源没有发现页分类（bookWorld 为空）")
+        val category = XbsExploreSynthesizer.categoryOf(url)
+            ?: throw NoStackTraceException("无法识别的发现页地址：$url")
+        if (category !in ui.categories) {
+            throw NoStackTraceException("源里没有发现页分类「$category」")
+        }
+        val infoMap = exploreInfoMapList[source.bookSourceUrl]
+        val chosen = ui.filterGroups.associate { group -> group.key to infoMap?.get(group.key) }
+        val args = XbsExploreSynthesizer.resolveWorldArgs(ui, category, chosen)
+        val host = config.host()
+        val result = kernel().bookWorld(
+            source = config,
+            category = category,
+            filterValue = args.filterValue,
+            filters = args.filters,
+            page = page ?: 1,
+        )
+        Debug.log(source.bookSourceUrl, result.report.describe("bookWorld"), state = 10)
+        val books = ArrayList<SearchBook>(result.items.size)
+        result.items.forEach { dict ->
+            val book = dict.toSearchBook(source, host)
+            if (book == null) {
+                AppLog.put("XBS 发现页结果缺少 bookName/detailUrl，已丢弃：$dict")
+                return@forEach
+            }
+            books.add(book)
+        }
+        throwIfSilentlyEmpty(source, "发现页", result.items, result.report)
+        Debug.log(source.bookSourceUrl, "◇XBS 源发现页完成，共${books.size}条")
         return books
     }
 

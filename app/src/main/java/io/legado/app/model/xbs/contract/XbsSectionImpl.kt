@@ -2,6 +2,7 @@ package io.legado.app.model.xbs.contract
 
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
+import com.google.gson.JsonParser
 
 /**
  * [XbsSection] 的唯一实现：一份「动作段 + 源根」的两级只读视图。
@@ -23,7 +24,7 @@ import com.google.gson.JsonObject
  * 动作段没写 `maxPage` 时会拿到 `moreKeys.maxPage` 那个数字，规则层拿 `"20"` 当 XPath 跑，
  * **静默返回空**——这类错误不抛异常，只会表现为「这一页少了字段」。
  *
- * 结论：`moreKeys` 是**配置命名空间**，不是规则命名空间；它有独立入口（[moreKeysConfig]）。
+ * 结论：`moreKeys` 是**配置命名空间**，不是规则命名空间；它有独立入口（[moreKeys]）。
  */
 internal class XbsSectionImpl(
     override val action: XbsAction,
@@ -49,14 +50,14 @@ internal class XbsSectionImpl(
      */
     override fun httpHeaders(): Map<String, String> {
         if (actionSection.has(XbsTopKeys.HTTP_HEADERS)) return headersOf(actionSection)
-        val moreKeys = moreKeysConfig()
+        val moreKeys = moreKeys()
         if (moreKeys != null && moreKeys.has(XbsTopKeys.HTTP_HEADERS)) return headersOf(moreKeys)
         return headersOf(rootSection)
     }
 
     override fun requestInfoRule(): String? =
         stringOf(actionSection, XbsTopKeys.REQUEST_INFO)
-            ?: stringOf(moreKeysConfig() ?: EMPTY, XbsTopKeys.REQUEST_INFO)
+            ?: stringOf(moreKeys() ?: EMPTY, XbsTopKeys.REQUEST_INFO)
             ?: stringOf(rootSection, XbsTopKeys.REQUEST_INFO)
 
     /**
@@ -66,7 +67,7 @@ internal class XbsSectionImpl(
      * 统一拆成集合 —— 调用方只做 `key in set`，不该关心源里怎么写的。
      */
     override fun removeHtmlKeys(): Set<String> {
-        val element = moreKeysConfig()?.get(REMOVE_HTML_KEYS) ?: return emptySet()
+        val element = moreKeys()?.get(REMOVE_HTML_KEYS) ?: return emptySet()
         val raw = when {
             element.isJsonArray -> element.asJsonArray.mapNotNull { it.stringOrNull() }
             else -> listOfNotNull(element.stringOrNull())
@@ -87,10 +88,33 @@ internal class XbsSectionImpl(
 
     override fun rootConfig(): JsonObject = rootSection
 
-    /** `moreKeys` 子树；不存在返回 `null`（区别于「存在但为空」）。 */
-    private fun moreKeysConfig(): JsonObject? {
-        val element = rootSection.get(XbsTopKeys.MORE_KEYS) ?: return null
-        return element.takeIf { it.isJsonObject }?.asJsonObject
+    /**
+     * `moreKeys` 子树；不存在返回 `null`（区别于「存在但为空」）。
+     *
+     * 取值链是 **动作段 > 源根**，顺序照 `mtsk/Core/XBSKernel/Model/XBSSource.swift:188-194`
+     * 的 `setting(_:)`（动作字典顶层优先，其次 `moreKeys`）。两级都要看，因为：
+     * - 发现页的 `pageSize` / `maxPage` / `requestFilters` 写在**分类自己**的 `moreKeys` 里
+     *   （95txt 实测），只读源根会全丢；
+     * - `removeHtmlKeys` 这类通用设置可能写在源根（动作段只覆盖自己要改的那几项）。
+     *
+     * 值还允许写成「能解析成对象的 JSON 字符串」（`XBSSource.swift:175-186` 明确支持），
+     * 所以两种形态都要认。
+     */
+    override fun moreKeys(): JsonObject? =
+        moreKeysOf(actionSection) ?: moreKeysOf(rootSection)
+
+    private fun moreKeysOf(obj: JsonObject): JsonObject? {
+        val element = obj.get(XbsTopKeys.MORE_KEYS) ?: return null
+        if (element.isJsonObject) return element.asJsonObject
+        if (!element.isJsonPrimitive) return null
+        val primitive = element.asJsonPrimitive
+        if (!primitive.isString) return null
+        val text = primitive.asString.trim()
+        if (!text.startsWith("{")) return null
+        return runCatching { JsonParser.parseString(text) }
+            .getOrNull()
+            ?.takeIf { it.isJsonObject }
+            ?.asJsonObject
     }
 
     private companion object {

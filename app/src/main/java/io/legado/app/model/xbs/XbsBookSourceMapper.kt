@@ -4,6 +4,8 @@ import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import io.legado.app.constant.BookSourceType
 import io.legado.app.data.entities.BookSource
+import io.legado.app.model.xbs.action.XbsExploreSynthesizer
+import io.legado.app.model.xbs.contract.XbsSourceConfig
 import java.security.MessageDigest
 
 /**
@@ -90,6 +92,7 @@ object XbsBookSourceMapper {
      */
     fun mapOne(alias: String, config: JsonObject, xbsRaw: String): BookSource {
         val name = config.string("sourceName").ifBlank { alias }
+        val worldExploreJson = worldExploreJsonOf(config)
         return BookSource(
             bookSourceUrl = config.string("sourceUrl").ifBlank { fallbackKey(alias, name) },
             bookSourceName = name,
@@ -97,13 +100,32 @@ object XbsBookSourceMapper {
             bookSourceType = SOURCE_TYPES[config.string("sourceType").lowercase()]
                 ?: BookSourceType.default,
             enabled = config.enableFlag(),
-            // P1 只有入库，没有执行内核：关掉发现页入口，避免空规则被 AnalyzeRule 真跑一遍
-            enabledExplore = false,
+            // 发现页入口由「源里到底有没有 bookWorld 分类」决定。写成空规则是 P1 的做法
+            // （那时内核还没接），现在发现页已路由到内核，有分类就该让用户点得进去。
+            enabledExplore = worldExploreJson != null,
+            // XBS 源没有 `exploreUrl` 这个概念，但 Legado 的发现页只认它。这里把
+            // `bookWorld` 的分类与筛选翻译成 ExploreKind 的 JSON 写进去（见 XbsExploreSynthesizer），
+            // 好处是发现页 UI、源管理里的「发现」标记、`hasExploreUrl` 判定全都不用改。
+            exploreUrl = worldExploreJson,
             bookSourceComment = buildComment(config, alias),
             lastUpdateTime = config.lastModifyTimeMillis(),
             weight = config.legadoWeight(),
             xbsRaw = xbsRaw,
         )
+    }
+
+    /**
+     * 从导入期的配置对象里算出 `exploreUrl`（发现页分类 + 筛选芯片）。
+     *
+     * 失败不抛：发现页是增强功能，一个源的 `bookWorld` 写得奇怪不该让整份源导不进来。
+     * 拿不到就返回 `null`（= 该源在发现页里不出现），并把原因留在源备注的调用方那一层。
+     */
+    private fun worldExploreJsonOf(config: JsonObject): String? {
+        return runCatching {
+            val wrapper = JsonObject().apply { add("_", config) }
+            val sourceConfig = XbsSourceConfig.fromRaw(wrapper.toString())
+            XbsExploreSynthesizer.exploreUrlJson(sourceConfig)
+        }.getOrNull()
     }
 
     private fun parseRoot(plainJson: String): JsonObject {

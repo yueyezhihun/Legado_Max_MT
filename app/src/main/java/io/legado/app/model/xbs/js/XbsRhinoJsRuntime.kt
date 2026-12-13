@@ -14,7 +14,8 @@ import org.htmlunit.corejs.javascript.Scriptable
  * ## 执行形状：与 iOS 同构
  *
  * iOS 把规则体包成 `function <name>(config,params,result){…}` 再调用它
- * （`SPEC:930-932`）。这里同样包裹，但**把调用语句一起拼进源码**，而不是自己去
+ * （`SPEC:930-932`）。包裹本身在 [XbsJsScriptWrapper]（WebView 逃生通道用的是同一份拼接，
+ * 两边不可能拼出不同源码）；这里**把调用语句一起拼进源码**，而不是自己去
  * `Function.call` —— 后者需要手工 `Context.enter` 并绕过引擎的 `allowScriptRun` 闸门与
  * 协程取消检查；宁可重跑一遍整段包裹脚本，也不开那个口子。
  *
@@ -90,8 +91,8 @@ class XbsRhinoJsRuntime(
         functionName: String,
         body: String,
     ): XbsJsResult {
-        val jsName = functionName.takeIf { JS_IDENTIFIER.matches(it) } ?: DEFAULT_FUNCTION_NAME
-        val source = "function $jsName(config, params, result) {\n$body\n}\n$jsName(config, params, result);"
+        // 包裹逻辑在 XbsJsScriptWrapper：WebView 逃生通道必须拼出同一段源码（见该文件 KDoc）
+        val source = XbsJsScriptWrapper.wrap(functionName, body)
         var retries = MAX_IDENTIFIER_RETRIES
         while (true) {
             try {
@@ -128,9 +129,6 @@ class XbsRhinoJsRuntime(
         /** 与 iOS 对齐：`remainingRetries = 4`。 */
         const val MAX_IDENTIFIER_RETRIES = 4
 
-        const val DEFAULT_FUNCTION_NAME = "__xbs_rule"
         const val TOOL_KEY = "nativeTool"
-
-        val JS_IDENTIFIER = Regex("""^[A-Za-z_$][A-Za-z0-9_$]*$""")
     }
 }

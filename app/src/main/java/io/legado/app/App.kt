@@ -58,6 +58,8 @@ import io.legado.app.help.source.SourceRecycleBinHelp
 import io.legado.app.help.storage.Backup
 import io.legado.app.lib.theme.ThemeTransition
 import io.legado.app.model.BookCover
+import io.legado.app.model.xbs.XbsSourceMaintenance
+import io.legado.app.model.xbs.action.XbsKernelProvider
 import io.legado.app.service.AutoTaskScheduler
 import io.legado.app.service.AutoTaskService
 import io.legado.app.utils.ChineseUtils
@@ -130,6 +132,10 @@ class App : Application() {
             URL.setURLStreamHandlerFactory(ObsoleteUrlFactory(okHttpClient))
             launch { installGmsTlsProvider(appCtx) }
             initRhino()
+            // 给 XBS 的「逃生通道」（Rhino 跑不动的 @js 规则改跑 WebView V8）绑 Context。
+            // 只存引用、不建 WebView，所以放这条 IO 协程里没有主线程开销；
+            // 不绑的话第一次降级会抛「未绑定 Context」，而那时用户已经在读正文了。
+            XbsKernelProvider.bindJsFallback(this@App)
             // 初始化封面
             BookCover.toString()
             // 初始化书架匹配器（轻量查询，全局共享）
@@ -157,6 +163,8 @@ class App : Application() {
             }
             // 调整排序序号
             SourceHelp.adjustSortNumber()
+            // 给升级前导入的 XBS 源补上发现页入口（exploreUrl 是 M3 才有的字段，老源里是空的）
+            XbsSourceMaintenance.refreshExploreMetadata()
             // 定时任务：进程启动后对账布防，旧系统上恢复常驻服务
             AutoTaskScheduler.onAppReady(this@App)
             if (!AutoTaskScheduler.usesAlarms() && getPrefBoolean(PreferKey.autoTaskService)) {

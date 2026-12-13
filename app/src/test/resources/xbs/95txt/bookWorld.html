@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <!--
+    合成夹具（不是真机抓包）：M3 发现页单测 XbsBookWorldE2ETest 专用。
+
+  为什么是合成的：真站 `https://www.95txt.com/fenlei/1/1/` 现在返 307 到 WAF 验证码页，
+  抓不到真实列表。所以这里只保留发现页规则真正会命中的那 5 条 XPath 所依赖的结构：
+    - `//div[contains(@class,'item')]`                        → 3 个 div.item
+    - `//dl/dt/a/text()`  书名、`//dl/dt/span/text()` 作者
+    - `//div[contains(@class,'image')]/a/@href` 详情链接、`.../a/img/@src` 封面
+    - `//dd/text()`       简介
+  刻意**不**照抄真站上千行模板（导航/页脚/WAF 脚本），也不用去模拟真实数据；
+  书名、作者、链接都是编的，只有「形状」是真的。
+
+  两个刻意的细节：
+  1. `dt > a` 的文本带尾随空格（真站如此，取文本要 trim 才能比对），
+  2. `dd` 里套一层 `<a>`（真站如此）⇒ `//dd/text()` 命不中，`desc` 为空串。
+     这条「源侧规则取不到简介」的结论已经钉在 Xbs95txtShapeTest 里，这里保持一致不乱改。
+  另外页面里**不放**任何 `/fenlei/` 链接：bookWorld 的 nextPageUrl 规则引用了未定义变量
+  `curcat`（见 analysis/corpus/95txt_source.json:92），分页逻辑不在本用例范围内。
+-->
+  <title>玄幻小说_九五小说网（合成夹具）</title>
+</head>
+<body>
+<div class="novelslist">
+  <div class="item">
+    <div class="image">
+      <a href="/xs/201190075/"><img src="http://www.95txt.com/images/201190/201190075/201190075s.jpg" alt="赘婿当道"></a>
+    </div>
+    <dl>
+      <dt><a href="/xs/201190075/">赘婿当道 </a><span>陪你倒数 </span></dt>
+      <dd><a href="/xs/201190075/">被兄弟和妻子同时背叛后，他选择了离婚。</a></dd>
+    </dl>
+  </div>
+  <div class="item">
+    <div class="image">
+      <a href="/xs/201371932/"><img src="http://www.95txt.com/images/201371/201371932/201371932s.jpg" alt="开局签到荒古圣体"></a>
+    </div>
+    <dl>
+      <dt><a href="/xs/201371932/">开局签到荒古圣体 </a><span>南神帝 </span></dt>
+      <dd><a href="/xs/201371932/">穿越荒古禁地，开局一座签到台。</a></dd>
+    </dl>
+  </div>
+  <div class="item">
+    <div class="image">
+      <a href="/xs/201190193/"><img src="http://www.95txt.com/images/201190/201190193/201190193s.jpg" alt="最强反套路系统"></a>
+    </div>
+    <dl>
+      <dt><a href="/xs/201190193/">最强反套路系统 </a><span>太平淡 </span></dt>
+      <dd><a href="/xs/201190193/">别人练功我练嘴，别人突破我破防。</a></dd>
+    </dl>
+  </div>
+</div>
+</body>
+</html>

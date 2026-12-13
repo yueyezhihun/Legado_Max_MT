@@ -11,6 +11,7 @@ import io.legado.app.model.xbs.contract.XbsRequestChannel
 import io.legado.app.model.xbs.js.XbsJsRequestInfoEvaluator
 import io.legado.app.model.xbs.js.XbsNativeTool
 import io.legado.app.model.xbs.js.XbsRhinoJsRuntime
+import io.legado.app.model.xbs.js.android.XbsWebViewJsRuntime
 import io.legado.app.model.xbs.net.XbsHttpClientProvider
 import io.legado.app.model.xbs.net.XbsResponseProcessor
 import io.legado.app.model.xbs.net.XbsTransportImpl
@@ -160,6 +161,24 @@ object XbsKernelProvider {
         )
     }
 
+    /**
+     * `@js:` 规则的**逃生通道**：Rhino 跑不动的规则改在 WebView 的 V8 里跑。
+     *
+     * 只在 [XbsRuleEvaluator] 收到 `XbsJsResult.Unsupported` 时才被用到，因此不占常态开销；
+     * WebView 本身是**懒创建**的（首次降级时才在主线程建），所以这里不需要在启动时预热。
+     */
+    private val webViewJsRuntime by lazy { XbsWebViewJsRuntime() }
+
+    /**
+     * 绑定逃生通道所需的 Context。**任意线程可调**，只存 `applicationContext`，不建 WebView。
+     *
+     * 必须在第一次降级之前调（App 启动的 IO 协程里就够）：没绑定的话 `evalRule` 只能抛
+     * 「未绑定 Context」，而此时用户已经走到正文页了，报错等于这个源读不了。
+     */
+    fun bindJsFallback(context: Context) {
+        webViewJsRuntime.bind(context.applicationContext ?: context)
+    }
+
     /** [XbsKernelExecuting] 的唯一实例。装配顺序自下而上：宿主 → 网络 → 解析 → 规则 → 动作。 */
     val kernel: XbsKernelExecuting by lazy {
         XbsKernelService(
@@ -167,8 +186,9 @@ object XbsKernelProvider {
             transport = XbsTransportImpl(hostEnv, httpClients),
             responses = XbsResponseProcessor(selectorExecutor, hostEnv),
             requestInfo = XbsJsRequestInfoEvaluator(jsRuntime),
-            // 规则层的第二个参数是 JS 运行时（`@js:` 规则求值用），不是 requestInfo evaluator
-            rules = XbsRuleEvaluator(selectorExecutor, jsRuntime),
+            // 规则层的第二个参数是 JS 运行时（`@js:` 规则求值用），不是 requestInfo evaluator。
+            // 第三个参数是「Rhino 跑不动时改跑 V8」的逃生通道；为 null 时行为与接它之前完全一致。
+            rules = XbsRuleEvaluator(selectorExecutor, jsRuntime, fallbackJsRuntime = webViewJsRuntime),
         )
     }
 }
