@@ -1,6 +1,7 @@
 package io.legado.app.model.xbs.contract
 
 import com.google.gson.JsonObject
+import com.google.gson.JsonPrimitive
 
 /**
  * 「一个动作段」的视图：源根 config + 该动作自己的配置段。
@@ -77,19 +78,32 @@ interface XbsSection {
     fun actionKeys(): Set<String>
 
     /**
-     * 注入给 `@js` 的 `config` 对象的 JSON 文本：**源根 config + 已定稿的 [httpHeaders]**。
+     * 注入给 `@js` 的 `config` 对象的 JSON 文本。
      *
-     * 为什么要有这个（而不是让每层自己拼）：脚本里的 `config.httpHeaders`
-     * 与传输层真正带出去的头**必须是同一份**。两处各自拼一次，差别只在
-     * 「动作段声明了空 `httpHeaders`」或「`moreKeys` 里也有 `httpHeaders`」这类源上出现，
-     * 表现是「脚本以为带了头、实际没带」或者反过来 —— 只在特定源复现，极难查。
+     * 三层语义全部照 iOS `XBSRequestBuilder.swift:44-53`（`scriptConfig`）：
+     * 1. 基座是**动作段**，不是源根 —— `config.raw` 就是那一段的对象本身，
+     *    源根键不会自动出现在脚本的 `config` 里；
+     * 2. 动作段没写 `host`（写成空串也算没写）时，回落源根的 `host`；
+     * 3. `httpHeaders` 用已定稿的 [httpHeaders]，与传输层带出去的**同一份**。
+     *
+     * 为什么必须收成这一个方法（而不是每层自己拼）：脚本里的 `config.httpHeaders`
+     * 与传输层真正带出去的头若不是同一份，差别只在「动作段声明空 `httpHeaders`」、
+     * 「`moreKeys` 里也有 `httpHeaders`」这类源上出现，表现是「脚本以为带头、实际没带」，
+     * 只在特定源复现，极难查。同理，`requestInfo` 的脚本与正文/字段的 `@js` 规则
+     * 拿到的 `config` 也必须一模一样，否则同一条源里两种规则看到两个世界。
      *
      * 给默认实现是刻意的：假实现（单测里的 FakeSection）不必再抄一遍这条链，
-     * 也就不会出现「测试里合并、生产里覆盖」这种自欺欺人的绿。
+     * 也就不会出现「测试里合并、生产里覆盖」这种自欺欺人的绿 —— 单测覆盖的就是生产那份。
      */
     fun configJson(): String {
         val config = JsonObject()
-        rootConfig().entrySet().forEach { (key, value) -> config.add(key, value) }
+        actionConfig().entrySet().forEach { (key, value) -> config.add(key, value) }
+        val host = config.get(XbsTopKeys.HOST)
+        if (host == null || (host is JsonPrimitive && host.asString.isBlank())) {
+            rootRule(XbsTopKeys.HOST)?.takeIf { it.isNotBlank() }?.let {
+                config.addProperty(XbsTopKeys.HOST, it)
+            }
+        }
         val headers = JsonObject()
         httpHeaders().forEach { (key, value) -> headers.addProperty(key, value) }
         config.add(XbsTopKeys.HTTP_HEADERS, headers)
