@@ -1,6 +1,8 @@
 package io.legado.app.model.xbs.contract
 
 import com.google.gson.JsonObject
+import com.google.gson.JsonParser
+import io.legado.app.model.xbs.XbsFormatException
 
 /**
  * 一个 `.xbs` 书源的**类型化视图**（不是解析结果，解析归 T2）。
@@ -56,10 +58,17 @@ class XbsSourceConfig(
      * 与源根的 `sourceUrl` 不是一回事：`host` 可能带路径前缀、也可能指向另一个域名。
      * **不要拿 `bookSourceUrl` 冒充它** —— 那会让请求打到错误的主机。
      */
-    fun host(): String = TODO("T2 实现：读 config.host，缺失时回退 sourceUrl 的 origin")
+    fun host(): String {
+        val configured = stringOf(config(), XbsTopKeys.HOST)
+        if (!configured.isNullOrEmpty()) return configured.trimEnd('/')
+        // 回退 origin 而不是空串：空串拼出来是相对路径，错误会被推迟到传输层才暴露。
+        val origin = originOf(stringOf(config(), "sourceUrl").orEmpty())
+        return origin
+    }
 
     /** 源级的 `validConfig`（语料 **20 次**，白皮书未收录）。M3 的源体检才用，P2 只需读得出来。 */
-    fun validConfig(): JsonObject? = TODO("T2 实现")
+    fun validConfig(): JsonObject? =
+        config().get(XbsTopKeys.VALID_CONFIG)?.takeIf { it.isJsonObject }?.asJsonObject
 
     /**
      * 取某个动作的段视图（两级结构的操作入口）。
@@ -67,17 +76,65 @@ class XbsSourceConfig(
      * 动作段缺失时返回一个「只有源根」的段视图而不是 `null`：香色源允许把规则写在源根上，
      * 靠动作段覆盖，调用方不该为「有没有这个段」写两套分支。
      */
-    fun section(action: XbsAction): XbsSection = TODO("T2 实现")
+    fun section(action: XbsAction): XbsSection =
+        XbsSectionImpl(action, action(action) ?: EMPTY_OBJECT, config())
 
     companion object {
+        private val EMPTY_OBJECT = JsonObject()
+
         /**
          * 从 `BookSource.xbsRaw` 原文构造。
          *
          * 失败必须抛业务异常而不是返回 null：走到内核这一步说明 P1 已经接受过这个源，
          * 此刻解析不出来是**内核的 bug**，要让它显式炸出来并进 [XbsRunReport]，
          * 不能静默降级成「这个源没结果」。
+         *
+         * 形状是 `{ "<alias>": { ... } }`（`XbsBookSourceMapper.mapAll` 保证单 alias）。
+         * 若真出现多 alias，取**第一个**并在报告层可见：这里不抛，是因为「能读出一个源」
+         * 比「整包报错导致用户看不到任何书」更可接受；但要让它可发现，所以别名照样记进 [alias]。
          */
-        fun fromRaw(xbsRaw: String): XbsSourceConfig =
-            TODO("T2 实现：解析单 alias 包装，非法形状抛 XbsFormatException")
+        fun fromRaw(xbsRaw: String): XbsSourceConfig {
+            val element = runCatching { JsonParser.parseString(xbsRaw) }.getOrElse {
+                throw XbsFormatException("XBS 源原文不是合法 JSON")
+            }
+            val wrapper = element as? JsonObject
+                ?: throw XbsFormatException("XBS 源原文顶层不是对象")
+            val entry = wrapper.entrySet().firstOrNull()
+                ?: throw XbsFormatException("XBS 源原文没有任何书源")
+            if (!entry.value.isJsonObject) {
+                throw XbsFormatException("XBS 源「${entry.key}」的配置不是对象")
+            }
+            return XbsSourceConfig(entry.key, wrapper)
+        }
+
+        /**
+         * 取一个**非空字符串**值；缺失 / 非字符串 / 空白都返回 `null`。
+         *
+         * 「空白算没有」是刻意的：香色源里 `"validConfig": ""`、`"requestInfo": ""`
+         * 这类占位极多，把空串当有值会让上层拿去求值，得到一条空规则而不报错。
+         */
+        private fun stringOf(obj: JsonObject, key: String): String? {
+            val element = obj.get(key) ?: return null
+            if (!element.isJsonPrimitive) return null
+            val primitive = element.asJsonPrimitive
+            if (!primitive.isString) return null
+            return primitive.asString.trim().takeIf { it.isNotEmpty() }
+        }
+
+        /**
+         * `https://host[:port]/path...` → `https://host[:port]`；取不到返回空串。
+         *
+         * 不用 `java.net.URI`：语料里的 URL 常带中文/空格/未编码字符，`URI()` 会抛
+         * `URISyntaxException`，而这里只是想要「协议 + 主机」两个片段。
+         */
+        private fun originOf(url: String): String {
+            val schemeEnd = url.indexOf("://")
+            if (schemeEnd <= 0) return ""
+            val rest = url.substring(schemeEnd + 3)
+            val slash = rest.indexOf('/')
+            val authority = if (slash < 0) rest else rest.substring(0, slash)
+            if (authority.isEmpty()) return ""
+            return url.substring(0, schemeEnd + 3) + authority
+        }
     }
 }
