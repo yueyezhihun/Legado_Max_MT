@@ -23,7 +23,6 @@ import io.legado.app.model.xbs.net.XbsResponseProcessor
 import io.legado.app.model.xbs.rule.XbsJsFallbackRequiredException
 import io.legado.app.model.xbs.rule.XbsNormalRuleKeys
 import io.legado.app.model.xbs.rule.XbsRuleEvaluator
-import io.legado.app.model.xbs.rule.XbsRuleEvaluator
 import io.legado.app.model.xbs.rule.XbsSlashJsonPath
 
 /**
@@ -78,6 +77,41 @@ class XbsKernelService(
         }
     }
 
+    // ── 发现页 ──────────────────────────────────────────────────────────
+
+    /**
+     * 对应 `XBSKernel.swift:61-68`。
+     *
+     * M3 才完整：内核给脚本注入的 `params.filter` / `params.actionID` / `params.offset`
+     * 还没接（见 analysis/14-xbs-js-bridge.md §10.6），这里只走「分类名当关键字」这条路，
+     * 让发现页在只有单层 moreKeys 的源上能用；多条件筛选等 M3 再补。
+     */
+    override suspend fun bookWorld(
+        source: XbsSourceConfig,
+        category: String,
+        filterValue: String?,
+        filters: Map<String, String>,
+        page: Int,
+    ): XbsSearchResult {
+        val report = XbsRunReport()
+        val section = source.section(XbsAction.BookWorld)
+        if (!filterValue.isNullOrBlank() || filters.isNotEmpty()) {
+            report.error("发现页筛选待 M3 接入（filterValue=$filterValue, filters=${filters.size}）")
+        }
+        val params = XbsJsParams.of(
+            configJson = section.configJson(),
+            keyWord = category,
+            pageIndex = page,
+        )
+        return try {
+            val doc = fetchDocument(section, params, report, STAGE_WORLD)
+            XbsSearchResult(items = parseList(doc, section, params, report, STAGE_WORLD), report = report)
+        } catch (e: XbsJsFallbackRequiredException) {
+            report.jsFallbackReason = e.reason
+            XbsSearchResult(emptyList(), report)
+        }
+    }
+
     // ── 详情 ────────────────────────────────────────────────────────────
 
     override suspend fun bookDetail(
@@ -96,7 +130,7 @@ class XbsKernelService(
         return try {
             val doc = fetchDocument(section, params, report, STAGE_DETAIL)
             // 详情页的所有字段都在文档根上求值（没有 list 一说）
-            XbsDetailResult(book = parseFields(doc, doc, section, params, report), report = report)
+            XbsDetailResult(book = parseFields(doc, doc, section, params), report = report)
         } catch (e: XbsJsFallbackRequiredException) {
             report.jsFallbackReason = e.reason
             XbsDetailResult(emptyMap(), report)
@@ -250,7 +284,7 @@ class XbsKernelService(
         val nodes = asNodes(hits)
         report.step("$stage:items=${nodes.size}")
         if (nodes.isEmpty()) return emptyList()
-        return nodes.map { node -> parseFields(doc, node, section, params, report) }
+        return nodes.map { node -> parseFields(doc, node, section, params) }
             .filter { it.isNotEmpty() }
     }
 
@@ -314,6 +348,7 @@ class XbsKernelService(
     }
 
     private companion object {
+        const val STAGE_WORLD = "world"
         const val STAGE_SEARCH = "search"
         const val STAGE_DETAIL = "detail"
         const val STAGE_TOC = "toc"

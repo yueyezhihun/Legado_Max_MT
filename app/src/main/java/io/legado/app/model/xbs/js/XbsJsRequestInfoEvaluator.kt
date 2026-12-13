@@ -127,7 +127,6 @@ class XbsJsRequestInfoEvaluator(
 
     private companion object {
         const val FUNCTION_NAME = "requestInfo"
-        const val JS_PREFIX = "@js:"
         const val KEY_URL = "url"
         const val KEY_HTTP_HEADERS = "httpHeaders"
         const val KEY_METHOD = "method"
