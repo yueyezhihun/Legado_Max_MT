@@ -180,4 +180,21 @@ class XbsHtmlParseTest {
         assertEquals(1, doc.select("//div[@class='author']").size)
         assertEquals(0, doc.select("//*[local-name()='nonexistent']").size)
     }
+
+    @Test
+    fun `表格页的相对写法不受隐式 tbody 影响`() {
+        // 合成页面：95txt 三份真实样本里 <table>/<tr> 都是 0 处，D5 用真实语料验不出来。
+        // jsoup 是 HTML5 解析器，会给 table 插一层 tbody；libxml2 不会（差异表 D5）。
+        // 这里只钉「源作者实际用的 //tr / //td[n] 相对写法不受影响」，
+        // **不**断言 tbody 到底插没插 —— 那样会把没有语料支撑的假设钉成契约。
+        val page = executor.parseHtml(
+            "<table><tr><td>1</td><td><a href=\"/b/1\">A</a></td></tr>" +
+                "<tr><td>2</td><td><a href=\"/b/2\">B</a></td></tr></table>"
+        )
+        val rows = page.select("//tr")
+        assertEquals(2, rows.size)
+        assertEquals(2, page.select("//table//tr").size)
+        assertEquals(listOf("A"), texts(rows[0].select("//td[2]/a/text()")))
+        assertEquals(listOf("2"), texts(rows[1].select("//td[1]/text()")))
+    }
 }

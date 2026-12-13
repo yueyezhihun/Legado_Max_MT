@@ -78,4 +78,36 @@ class XbsJsErrorsTest {
             )
         )
     }
+
+    /**
+     * 逃生通道白名单必须**可枚举、可单测**（Lead 硬要求）。
+     *
+     * 这里同时钉住"正例"和"反例"：标准内建进了白名单，就会把真 bug 静默丢给 WebView。
+     */
+    @Test
+    fun webOnlyWhitelistIsEnumerable() {
+        listOf("document", "window", "fetch", "XMLHttpRequest", "localStorage").forEach {
+            Assert.assertTrue(it, XbsJsErrors.isWebOnlyGlobal(it))
+        }
+        listOf("JSON", "Math", "String", "encodeURIComponent", "params", "config", "result").forEach {
+            Assert.assertFalse(it, XbsJsErrors.isWebOnlyGlobal(it))
+        }
+        Assert.assertFalse(XbsJsErrors.isWebOnlyGlobal(null))
+    }
+
+    @Test
+    fun undeclaredIdentifierExtraction() {
+        val message = """
+            ReferenceError: "document" is not defined.
+            Source context:
+              1: document.title
+                   ^
+             in <script-3> at line number 1
+        """.trimIndent()
+        // 不限字符集：白名单判定要能拿到 ASCII 名字
+        Assert.assertEquals("document", XbsJsErrors.extractUndeclaredIdentifier(message))
+        Assert.assertEquals("小说", XbsJsErrors.extractUndeclaredIdentifier("ReferenceError: \"小说\" is not defined."))
+        Assert.assertNull(XbsJsErrors.extractUndeclaredIdentifier("TypeError: x is not a function"))
+        Assert.assertNull(XbsJsErrors.extractUndeclaredIdentifier(null))
+    }
 }

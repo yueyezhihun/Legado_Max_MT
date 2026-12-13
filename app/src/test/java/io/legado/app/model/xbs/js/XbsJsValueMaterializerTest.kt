@@ -1,9 +1,11 @@
 package io.legado.app.model.xbs.js
 
+import com.google.gson.JsonParser
 import com.script.ScriptBindings
 import com.script.rhino.RhinoScriptEngine
 import io.legado.app.model.xbs.contract.XbsJsParams
 import io.legado.app.model.xbs.contract.XbsJsResult
+import io.legado.app.model.xbs.contract.XbsNode
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert
 import org.junit.Test
@@ -55,6 +57,43 @@ class XbsJsValueMaterializerTest {
     fun postFlagIsRealBoolean() {
         val params = XbsJsParams(configJson, """{"POST":false}""", null)
         Assert.assertEquals(true, eval("return params.POST === false;", params))
+    }
+
+    /**
+     * `params.filter`（**单数**）是契约外的死键（95txt 里 14 处），必须保持不存在。
+     *
+     * 源里那句 `if (params && params.filter) … else if (params.filters.category) …`
+     * 靠的就是它 `undefined`；谁"好心"补一个别名，分支就走错，而且照样能搜出东西 —— 最难查的那类错。
+     */
+    @Test
+    fun singularFilterKeyMustStayUndefined() {
+        val params = XbsJsParams.of(configJson, filtersJson = """{"category":"xuanhuan"}""")
+        Assert.assertEquals("true", eval("return String(params.filter === undefined);", params))
+        Assert.assertEquals("xuanhuan", eval("return params.filters.category;", params))
+    }
+
+    /** `of()` 的 JSON 转义：控制字符漏转义会让 `JSON.parse` 整段抛错。 */
+    @Test
+    fun paramsJsonEscapesControlCharacters() {
+        val keyword = "a\nb\tc\"d\\e"
+        val params = XbsJsParams.of(configJson, keyWord = keyword)
+        val parsed = JsonParser.parseString(params.paramsJson).asJsonObject.get("keyWord").asString
+        Assert.assertEquals(keyword, parsed)
+        Assert.assertEquals(keyword, eval("return params.keyWord;", params))
+    }
+
+    /** `result` 是节点时必须抛可读异常（M1 还没做节点注入），不许静默当空串。 */
+    @Test
+    fun nodeResultThrowsReadableError() {
+        val error = try {
+            runBlocking { runtime.evalRule("ruleA", "return result.text();", XbsJsParams(configJson, "{}", FakeNode("x"))) }
+            null
+        } catch (e: XbsJsBridgeException) {
+            e
+        }
+        Assert.assertNotNull("应抛出 XbsJsBridgeException", error)
+        val message = error!!.message.orEmpty()
+        Assert.assertTrue("消息要能看出是节点问题：$message", message.contains("节点"))
     }
 
     // ── 真实语料的其余写法 ────────────────────────────────────────────
@@ -129,5 +168,14 @@ class XbsJsValueMaterializerTest {
             "若哪天变成原生对象，说明引擎包装行为变了，本类注释与设计需要重看：$stringified",
             stringified.contains("xuanhuan"),
         )
+    }
+
+    /** 只为验证「节点不能静默降级成空串」用的最小节点。 */
+    private class FakeNode(private val textValue: String) : XbsNode {
+        override fun text(): String = textValue
+        override fun raw(): String = "<p>$textValue</p>"
+        override fun tagName(): String = "p"
+        override fun attributes(): Map<String, String> = emptyMap()
+        override fun select(xpath: String): List<XbsNode> = emptyList()
     }
 }

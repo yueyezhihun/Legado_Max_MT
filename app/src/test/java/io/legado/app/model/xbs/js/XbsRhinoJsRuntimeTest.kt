@@ -46,15 +46,37 @@ class XbsRhinoJsRuntimeTest {
         Assert.assertEquals("小说|短剧", value)
     }
 
-    /** 依赖浏览器环境时报 `Unsupported`（M2 逃生通道的信号），而不是普通异常。 */
+    /**
+     * 逃生通道判定必须可枚举（Lead 硬要求）：白名单里每个名字都要触发 `Unsupported`。
+     *
+     * 判错的两种后果都难查：把能跑的规则丢去 WebView（慢），或把跑不了的静默给空值。
+     */
     @Test
-    fun browserOnlyApiReportsUnsupported() {
-        val result = runBlocking { runtime.evalRule("ruleA", "return document.title;", XbsJsParams(configJson, "{}", null)) }
-        Assert.assertTrue("实际 $result", result is XbsJsResult.Unsupported)
-        Assert.assertTrue(
-            (result as XbsJsResult.Unsupported).reason.contains("document"),
-            result.reason,
-        )
+    fun webOnlyGlobalsMapToUnsupported() {
+        listOf("document", "window", "fetch", "XMLHttpRequest", "localStorage").forEach { name ->
+            val result = runBlocking {
+                runtime.evalRule("ruleA", "return $name.length;", XbsJsParams(configJson, "{}", null))
+            }
+            Assert.assertTrue("$name 应转 Unsupported，实际 $result", result is XbsJsResult.Unsupported)
+            val reason = (result as XbsJsResult.Unsupported).reason
+            Assert.assertTrue("reason 应含 $name，实际：$reason", reason.contains(name))
+        }
+    }
+
+    /** 标准内建**绝不能**触发 Unsupported —— 它们本来就有，真报未声明说明是别的 bug。 */
+    @Test
+    fun standardBuiltinsNeverTriggerUnsupported() {
+        listOf(
+            "JSON.stringify({a:1})",
+            "String(1)",
+            "Math.max(1,2)",
+            "encodeURIComponent('中')",
+        ).forEach { expression ->
+            val result = runBlocking {
+                runtime.evalRule("ruleA", "return $expression;", XbsJsParams(configJson, "{}", null))
+            }
+            Assert.assertTrue("$expression 不该是 Unsupported：$result", result is XbsJsResult.Value)
+        }
     }
 
     /** 纯 ASCII 的未声明变量不兜底：如实抛（真 bug 不许被掩盖）。 */
