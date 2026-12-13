@@ -87,7 +87,7 @@ class XbsNativeTool(
 
     // ── 第二组：设备与编码 ──────────────────────────────────────────────
 
-    override fun deviceId(): String = deviceIdByTemplate(DEFAULT_DEVICE_TEMPLATE, "")
+    override fun deviceId(): String = deviceIdByTemplate(DEFAULT_DEVICE_TEMPLATE, "").orEmpty()
 
     override fun deviceIdWithTemplate(template: String?, separator: String?): String {
         // iOS：模板不是字符串或超过 128 个 UTF-16 单元 → 回落 deviceId()
