@@ -10,3 +10,11 @@ import io.legado.app.data.entities.BookSource
  * 不要各处自己写 `xbsRaw != null`。
  */
 fun BookSource.isXbsSource(): Boolean = !xbsRaw.isNullOrBlank()
+
+/**
+ * XBS 源在 P1「只入库、不执行」期间，凡是要真正抓取的地方都抛这一句。
+ *
+ * 统一常量而不是各处写字符串：这段话会出现在搜索、发现、详情、目录、正文、体检等
+ * 六七个入口的错误提示里，措辞必须一致，否则用户会以为是不同的故障。
+ */
+const val XBS_NEEDS_KERNEL_MESSAGE = "该源是香色闺阁 XBS 源，需要执行内核，当前版本暂不支持"

@@ -13,7 +13,7 @@ import java.security.MessageDigest
  *
  * XBS 的 23 个规则键是**按 key 分派求值**的（同一段文本在不同键下行为不同），且
  * `moreKeys` / `removeHtmlKeys` / 斜杠轨 JSONPath / `@path:` 链式命令在 Legado 的
- * `rule/*.kt` 六个对象里没有任何对应位置。硬塞进去只会得到「看起来能存、实际跑不对」
+ * `analyzeRule` 里那六个规则对象里没有任何对应位置。硬塞进去只会得到「看起来能存、实际跑不对」
  * 的源，而且会在导入期静默丢掉上述信息。因此本映射**只取元数据**，规则整包原文进
  * [BookSource.xbsRaw]，由 P2 的 XBS 内核在运行时按 key 解释。
  *
