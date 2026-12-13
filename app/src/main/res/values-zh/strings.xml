@@ -426,6 +426,8 @@
     <string name="page_anim_simulation">仿真</string>
     <string name="page_anim_scroll">滚动</string>
     <string name="page_anim_none">无动画</string>
+    <string name="page_anim_light_wipe">光扫</string>
+    <string name="page_anim_water_ripple">水波</string>
     <string name="disable_manga_page_anim">禁用翻页动画</string>
     <string name="up_change_source_last_chapter_t">后台更新换源最新章节</string>
     <string name="up_change_source_last_chapter_s">开启则会在软件打开 1 分钟后开始更新</string>
@@ -1169,6 +1171,11 @@
     <string name="crash_log">崩溃日志</string>
     <string name="use_zh_layout">使用自定义中文分行</string>
     <string name="allow_punct_at_line_start">标点允许出现在行首</string>
+    <string name="typeset_style">排版档位</string>
+    <string name="typeset_style_summary">精排：标点挤压、推入式避头尾、页底对齐</string>
+    <string name="typeset_style_classic">经典</string>
+    <string name="typeset_style_refined">精排</string>
+    <string name="typeset_style_advanced">高级排版</string>
     <string name="image_style">图片样式</string>
     <string name="system_tts">系统 TTS</string>
     <string name="export_type">导出格式</string>

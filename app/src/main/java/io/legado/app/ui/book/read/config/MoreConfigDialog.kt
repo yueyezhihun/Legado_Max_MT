@@ -40,7 +40,7 @@ import io.legado.app.utils.setEdgeEffectColor
  * - 屏幕方向、屏幕超时
  * - 状态栏/导航栏显示
  * - 双页模式、进度条行为
- * - 排版设置（两端对齐、底部对齐、中文排版、保留空行）
+ * - 排版设置（经典/精排两档；高级区可细调两端对齐、底部对齐、中文分行、保留空行）
  * - 翻页设置（音量键翻页、鼠标滚轮翻页、触摸灵敏度）
  * - 其他设置（文字选择、亮度显示、自定义按键等）
  *
@@ -158,6 +158,11 @@ class MoreConfigDialog : BasePrefDialogFragment() {
                 PreferKey.textSelectAble -> postEvent(key, getPrefBoolean(key))
                 PreferKey.screenOrientation -> {
                     (activity as? ReadBookActivity)?.setOrientation()
+                }
+
+                PreferKey.typesetStyle -> {
+                    // 档位是派生开关的总闸（见 ReadBookConfig.refinedTypeset），换档必须重新排版
+                    postEvent(EventBus.UP_CONFIG, arrayListOf(5))
                 }
 
                 PreferKey.textFullJustify,

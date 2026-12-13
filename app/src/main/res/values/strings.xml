@@ -428,6 +428,8 @@
     <string name="page_anim_simulation">Simulation</string>
     <string name="page_anim_scroll">Scroll</string>
     <string name="page_anim_none">None</string>
+    <string name="page_anim_light_wipe">Light wipe</string>
+    <string name="page_anim_water_ripple">Ripple</string>
     <string name="up_change_source_last_chapter_t">Update the latest chapter after changed origin in the background</string>
     <string name="up_change_source_last_chapter_s">if enabled,the update will start 1 minute later when the software is run</string>
     <string name="behavior_main_t">Auto hide ToolBar</string>
@@ -1171,6 +1173,11 @@
     <string name="crash_log">Crash log</string>
     <string name="use_zh_layout">Custom Chinese line feed</string>
     <string name="allow_punct_at_line_start">Allow punctuation at line start</string>
+    <string name="typeset_style">Typesetting</string>
+    <string name="typeset_style_summary">Refined: punctuation squeeze, push-in line breaking, page-bottom alignment</string>
+    <string name="typeset_style_classic">Classic</string>
+    <string name="typeset_style_refined">Refined</string>
+    <string name="typeset_style_advanced">Advanced typesetting</string>
     <string name="image_style">Style of Images</string>
     <string name="system_tts">System tts</string>
     <string name="export_type">Exported file format</string>

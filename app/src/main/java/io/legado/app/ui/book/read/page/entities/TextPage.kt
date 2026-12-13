@@ -45,6 +45,9 @@ data class TextPage(
     companion object {
         val readProgressFormatter = DecimalFormat("0.0%")
         val emptyTextPage = TextPage()
+
+        /** 段间距在页底均摊里的相对权重（对齐 mtsk 的段间 3 : 行间 1） */
+        private const val PARAGRAPH_GAP_WEIGHT = 3f
     }
 
     val lines: List<TextLine> get() = textLines
@@ -99,50 +102,70 @@ data class TextPage(
     }
 
     /**
-     * 底部对齐更新行位置
+     * 底部对齐更新行位置。
+     *
+     * 语义对齐 mtsk 精排的 vertical justify（`analysis/08-typeset-alignment.md` §2.5）：
+     * - 含块级插图的页整页不摊：图片高度不可拉伸，拉开行间反而难看；
+     * - 不足 3 行的页不摊；
+     * - 剩余高度按"段间 3 : 行间 1"的权重摊开，段落节奏不被抹平；
+     * - 首行不动，末行拿到剩余高度的全部（末行贴住页底）；双页左右两栏各自摊。
+     *
+     * 只改行的 y 坐标，不动断行与字符偏移。
      */
     fun upLinesPosition() {
         if (!ReadBookConfig.textBottomJustify) return
-        if (textLines.size <= 1) return
+        if (textLines.any { it.isImage }) return
+        if (textLines.size < 3) return
         if (leftLineSize == 0) {
             leftLineSize = lineSize
         }
-        ChapterProvider.run {
-            val lastLine = textLines[leftLineSize - 1]
-            if (lastLine.isImage) return@run
-            val lastLineHeight = with(lastLine) { lineBottom - lineTop }
-            val pageHeight = lastLine.lineBottom + contentPaintTextHeight * lineSpacingExtra
-            if (visibleHeight - pageHeight >= lastLineHeight) return@run
-            val surplus = (visibleBottom - lastLine.lineBottom)
-            if (surplus == 0f) return@run
-            height += surplus
-            val tj = surplus / (leftLineSize - 1)
-            for (i in 1 until leftLineSize) {
-                val line = textLines[i]
-                line.lineTop += tj * i
-                line.lineBase += tj * i
-                line.lineBottom += tj * i
-            }
-        }
+        spreadLinesToBottom(1, leftLineSize, addToPageHeight = true)
         if (leftLineSize == lineSize) return
-        ChapterProvider.run {
-            val lastLine = textLines.last()
-            if (lastLine.isImage) return@run
-            val lastLineHeight = with(lastLine) { lineBottom - lineTop }
-            val pageHeight = lastLine.lineBottom + contentPaintTextHeight * lineSpacingExtra
-            if (visibleHeight - pageHeight >= lastLineHeight) return@run
-            val surplus = (visibleBottom - lastLine.lineBottom)
-            if (surplus == 0f) return@run
-            val tj = surplus / (textLines.size - leftLineSize - 1)
-            for (i in leftLineSize + 1 until textLines.size) {
-                val line = textLines[i]
-                val surplusIndex = i - leftLineSize
-                line.lineTop += tj * surplusIndex
-                line.lineBase += tj * surplusIndex
-                line.lineBottom += tj * surplusIndex
-            }
+        // 双页右栏同理：栏首行与左栏首行一样不动，从它的下一行开始摊
+        spreadLinesToBottom(leftLineSize + 1, textLines.size, addToPageHeight = false)
+    }
+
+    /**
+     * 把页底剩余高度摊到 [startIndex] 到 [endExclusive]（不含）的各行上。
+     *
+     * 权重看"这一行上面那行是不是段落结尾"：是则 3、否则 1，与 mtsk 的段间/行间 3 : 1 一致；
+     * 权重归一后末行正好拿到剩余高度的全部。
+     *
+     * 剩余高度超过两个行高就跳过：Legado 的排版是逐行贪心填充，正常页的剩余恒小于一个行高，
+     * 超过两个行高基本是章末页、后面紧跟大图或 [newpage] 强制分页——这些页面本就该留白，
+     * 拉伸只会把几行字摊得很松（mtsk 那边是靠"章末页不摊"单独挡掉的，Legado 拿不到这个信息）。
+     */
+    private fun spreadLinesToBottom(startIndex: Int, endExclusive: Int, addToPageHeight: Boolean) {
+        val count = endExclusive - startIndex
+        if (count <= 0) return
+        val lastLine = textLines[endExclusive - 1]
+        val lastLineHeight = lastLine.lineBottom - lastLine.lineTop
+        if (lastLineHeight <= 0f) return
+        val surplus = ChapterProvider.visibleBottom - lastLine.lineBottom
+        // 剩余不足半像素（本来就贴底）或超过两个行高都不拉伸
+        if (surplus <= 0.5f || surplus > lastLineHeight * 2f) return
+        if (addToPageHeight) height += surplus
+        var totalWeight = 0f
+        for (index in 0 until count) {
+            totalWeight += gapWeightBefore(startIndex + index)
+        }
+        if (totalWeight <= 0f) return
+        var shift = 0f
+        for (index in 0 until count) {
+            shift += surplus * gapWeightBefore(startIndex + index) / totalWeight
+            val line = textLines[startIndex + index]
+            line.lineTop += shift
+            line.lineBase += shift
+            line.lineBottom += shift
         }
     }
+
+    /**
+     * 第 [lineIndex] 行上方那个间距的权重：上一行是段落结尾算段间（3），否则算行间（1）。
+     * 分摊时按权重归一，段落节奏因此不会被页底均摊抹平（对齐 mtsk 的段间 3 : 行间 1）。
+     */
+    private fun gapWeightBefore(lineIndex: Int): Float =
+        if (textLines[lineIndex - 1].isParagraphEnd) PARAGRAPH_GAP_WEIGHT else 1f
 
     /**
      * 计算文字位置,只用作单页面内容

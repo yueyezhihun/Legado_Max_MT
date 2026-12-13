@@ -66,31 +66,14 @@
         app:iconSpaceReserved="false"
         app:isBottomBackground="true" />
 
-    <io.legado.app.lib.prefs.SwitchPreference
-        android:defaultValue="false"
-        android:key="useZhLayout"
-        android:title="@string/use_zh_layout"
-        app:iconSpaceReserved="false"
-        app:isBottomBackground="true" />
-
-    <io.legado.app.lib.prefs.SwitchPreference
-        android:defaultValue="false"
-        android:key="allowPunctAtLineStart"
-        android:title="@string/allow_punct_at_line_start"
-        app:iconSpaceReserved="false"
-        app:isBottomBackground="true" />
-
-    <io.legado.app.lib.prefs.SwitchPreference
-        android:defaultValue="true"
-        android:key="textFullJustify"
-        android:title="@string/text_full_justify"
-        app:iconSpaceReserved="false"
-        app:isBottomBackground="true" />
-
-    <io.legado.app.lib.prefs.SwitchPreference
-        android:defaultValue="true"
-        android:key="textBottomJustify"
-        android:title="@string/text_bottom_justify"
+    <!-- 排版档位：主面板只留经典/精排两档；散开关挪到文件末尾的「高级排版」分组 -->
+    <io.legado.app.lib.prefs.NameListPreference
+        android:defaultValue="1"
+        android:entries="@array/typeset_style_title"
+        android:entryValues="@array/typeset_style_value"
+        android:key="typesetStyle"
+        android:summary="@string/typeset_style_summary"
+        android:title="@string/typeset_style"
         app:iconSpaceReserved="false"
         app:isBottomBackground="true" />
 
@@ -255,4 +238,38 @@
         android:title="@string/read_bar_style_follow_page"
         app:iconSpaceReserved="false"
         app:isBottomBackground="true" />
+
+    <!-- 高级排版：档位之外的细分开关，收在最后分组里；保持可改，别删 -->
+    <io.legado.app.lib.prefs.PreferenceCategory
+        android:title="@string/typeset_style_advanced">
+
+        <io.legado.app.lib.prefs.SwitchPreference
+            android:defaultValue="false"
+            android:key="useZhLayout"
+            android:title="@string/use_zh_layout"
+            app:iconSpaceReserved="false"
+            app:isBottomBackground="true" />
+
+        <io.legado.app.lib.prefs.SwitchPreference
+            android:defaultValue="false"
+            android:key="allowPunctAtLineStart"
+            android:title="@string/allow_punct_at_line_start"
+            app:iconSpaceReserved="false"
+            app:isBottomBackground="true" />
+
+        <io.legado.app.lib.prefs.SwitchPreference
+            android:defaultValue="true"
+            android:key="textFullJustify"
+            android:title="@string/text_full_justify"
+            app:iconSpaceReserved="false"
+            app:isBottomBackground="true" />
+
+        <io.legado.app.lib.prefs.SwitchPreference
+            android:defaultValue="true"
+            android:key="textBottomJustify"
+            android:title="@string/text_bottom_justify"
+            app:iconSpaceReserved="false"
+            app:isBottomBackground="true" />
+
+    </io.legado.app.lib.prefs.PreferenceCategory>
 </androidx.preference.PreferenceScreen>

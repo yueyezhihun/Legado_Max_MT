@@ -35,6 +35,11 @@
         <item>暗色主题</item>
     </string-array>
 
+    <string-array name="typeset_style_title">
+        <item>@string/typeset_style_classic</item>
+        <item>@string/typeset_style_refined</item>
+    </string-array>
+
     <string-array name="double_page_title">
         <item>全局单页</item>
         <item>全局双页</item>

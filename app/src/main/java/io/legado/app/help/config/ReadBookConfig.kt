@@ -257,10 +257,35 @@ object ReadBookConfig {
 
     var hideStatusBar = appCtx.getPrefBoolean(PreferKey.hideStatusBar)
     var hideNavigationBar = appCtx.getPrefBoolean(PreferKey.hideNavigationBar)
-    var useZhLayout = appCtx.getPrefBoolean(PreferKey.useZhLayout)
 
-    /** 标点允许出现在行首：无视中文标点禁则，行满一律按宽度断行（需配合 ZhLayout） */
+    /**
+     * 排版档位：0 = 经典（平台 StaticLayout 排版），1 = 精排（mtsk 中文精排观感），默认精排。
+     *
+     * 直接读 pref、不做字段缓存，避免"切了档位但缓存没刷新"这类坑；档位本身不再拆成几个
+     * 互斥开关交给用户拨，具体语义由下面的派生属性体现。依据：
+     * `analysis/08-typeset-alignment.md` §2.1。
+     */
+    val typesetStyle: Int get() = appCtx.getPrefInt(PreferKey.typesetStyle, 1)
+
+    /** 精排档：中文精排（标点挤压、推入避头尾、页底均摊）的总开关 */
+    val refinedTypeset: Boolean get() = typesetStyle == 1
+
+    /**
+     * 中文断行是否走自研 ZhLayout。
+     *
+     * 精排档强制开启：标点挤压与避头尾只在 ZhLayout 里实现，平台 StaticLayout 按 UAX#14
+     * 硬编码避头尾、没有 API 可关；经典档仍尊重用户原来的开关，便于逐项对照与随时回滚。
+     */
+    var useZhLayout = appCtx.getPrefBoolean(PreferKey.useZhLayout)
+        get() = refinedTypeset || field
+
+    /**
+     * 标点允许出现在行首：无视中文标点禁则，行满一律按宽度断行（需配合 ZhLayout）。
+     *
+     * 精排档恒为 false —— 它与精排的避头尾语义互斥，只在经典档留作对照诊断开关。
+     */
     var allowPunctAtLineStart = appCtx.getPrefBoolean(PreferKey.allowPunctAtLineStart)
+        get() = !refinedTypeset && field
 
     val config get() = if (shareLayout) shareConfig else durConfig
 

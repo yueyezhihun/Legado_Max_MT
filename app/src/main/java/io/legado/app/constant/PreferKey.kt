@@ -181,6 +181,7 @@ object PreferKey {
     const val exportUseReplace = "exportUseReplace"
     const val useZhLayout = "useZhLayout"
     const val allowPunctAtLineStart = "allowPunctAtLineStart"
+    const val typesetStyle = "typesetStyle" // 排版档位：0 = 经典 / 1 = 精排
     const val brightness = "brightness"
     const val nightBrightness = "nightBrightness"
     const val expandTextMenu = "expandTextMenu"
