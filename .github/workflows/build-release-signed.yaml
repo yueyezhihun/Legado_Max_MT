@@ -170,6 +170,25 @@ jobs:
           echo "签名或打包失败，日志见 ci-logs tag" >&2
           exit 1
 
+      - name: 发布到 GitHub Release
+        if: steps.build.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd app/build/outputs/apk/appMax/release
+          ls -l *.apk
+          sha256sum *.apk > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          TAG="mtsk-$(date -u +%Y%m%d)-r${GITHUB_RUN_NUMBER}"
+          gh release create "$TAG" \
+            --title "红笺墨语 Max 签名版 $(date -u +%Y-%m-%d)" \
+            --notes "由 GitHub Actions 自动构建并签名的 release 包（密钥 SHA-256 指纹 12:3C:C7:8A…EE）。
+          - arm64-v8a：现代手机装这个
+          - armeabi-v7a：老 32 位设备
+          - universal：包含全部 ABI，体积最大
+          安装前可在手机上核对 SHA256SUMS.txt。" \
+            ./*.apk SHA256SUMS.txt
+
       - name: Upload Release APK
         if: steps.build.outcome == 'success'
         uses: actions/upload-artifact@v4

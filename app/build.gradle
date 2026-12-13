@@ -226,7 +226,9 @@ android {
             } else if (outputDir.contains("arm64-v8a")) {
                 abiPart = "_arm64-v8a"
             }
-            outputFileName = "${name}_${flavorLabel}_${defaultConfig.versionName}_${flavorSuffix}${abiPart}.apk"
+            // appMax 是红笺墨语 Max 的正式产物，用 ASCII 名便于在 release 页/命令行下载
+            def apkBase = (flavorName == 'appMax') ? 'HongJianMoYu-Max' : "${name}_${flavorLabel}"
+            outputFileName = "${apkBase}_${defaultConfig.versionName}_${flavorSuffix}${abiPart}.apk"
         }
     }
 
