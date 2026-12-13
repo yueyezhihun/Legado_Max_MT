@@ -179,10 +179,23 @@ object XbsExploreSynthesizer {
             ?.second
             ?.takeIf { it.isNotBlank() }
         val filters = LinkedHashMap<String, String>(ui.filterGroups.size)
+        val knownKeys = HashSet<String>(ui.filterGroups.size)
         ui.filterGroups.forEach { group ->
+            knownKeys.add(group.key)
             val label = chosen[group.key]?.takeIf { it.isNotBlank() } ?: group.items.firstOrNull()?.first
             val value = group.items.firstOrNull { it.first == label }?.second
             if (!value.isNullOrBlank()) filters[group.key] = value
+        }
+        // `chosen` 里认得、但这一版源里已经没有的组，按**原值**透传。
+        //
+        // `exploreInfoMap` 是**按 sourceUrl 持久化**的：源更新过（筛选组被改名/删掉）之后，
+        // map 里仍会留着上一版的选择。全部丢掉的话，用户的筛选会静默失效；
+        // 全部透传又可能把显示名当取值塞进 URL。折中：这一版认得的组一律**翻成取值**，
+        // 认不得的原样带上 —— 认不得说明我们没有映射表，原值就是用户当时存的那个字符串。
+        val categoryKey = categoryGroup?.key
+        chosen.forEach { (key, label) ->
+            if (key in knownKeys || key == categoryKey) return@forEach
+            if (!label.isNullOrBlank()) filters[key] = label
         }
         return ResolvedArgs(filterValue = filterValue, filters = filters)
     }
