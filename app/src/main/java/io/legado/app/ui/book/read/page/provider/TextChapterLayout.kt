@@ -165,6 +165,8 @@ class TextChapterLayout(
     private val titleMode = ReadBookConfig.titleMode
     private val useZhLayout = ReadBookConfig.useZhLayout
     private val allowPunctAtLineStart = ReadBookConfig.allowPunctAtLineStart
+    // 精排档：相邻标点挤压只在精排档生效，经典档必须与旧版逐字节一致
+    private val refinedTypeset = ReadBookConfig.refinedTypeset
     private val isMiddleTitle = ReadBookConfig.isMiddleTitle
     private val isRightTitle = ReadBookConfig.isRightTitle
     private val textFullJustify = ReadBookConfig.textFullJustify
@@ -1649,6 +1651,17 @@ class TextChapterLayout(
         val widthsArray = allocateFloatArray(text.length)
         textPaint.getTextWidthsCompat(text, widthsArray, reviewCharWidth)
         adjustWidthsForHighlightFont(text, widthsArray, charStyles, textPaint)
+        // 相邻标点精确挤压（精排档，mtsk 的 kern 语义，见 analysis/08 §2.2）：把挤压量直接扣进
+        // 逐字宽度，之后断行（ZhLayout 的 widths）与逐列绘制（下面的 measureTextSplit）用的是
+        // 同一份数组，所以**只在这里扣一次**。若在 ZhLayout 里再扣一次，夹在两行之间的标点对会
+        // 被压两遍，而绘制侧完全不知道，行尾就会溢出交给 exceed() 整行均摊——正是本次要消除的
+        // 「整行发虚」。经典档不挤压，保持与旧版逐字节一致（hard requirement）。
+        // 返回的逐字符挤压量本轮只写入不读取，留给档 3 的推入式避头尾复用。
+        val punctuationCompressed = if (refinedTypeset) {
+            PunctuationSqueeze.applyToCharWidths(text, widthsArray, textPaint)
+        } else {
+            null
+        }
         // 调整气泡内联宽度
         if (srcList != null && srcList.isNotEmpty()) {
             var imageIndex = 0
@@ -1725,6 +1738,7 @@ class TextChapterLayout(
                 words,
                 widths,
                 indentSize,
+                compressedCharWidths = punctuationCompressed,
                 ignorePunctRules = allowPunctAtLineStart,
             )
         } else {

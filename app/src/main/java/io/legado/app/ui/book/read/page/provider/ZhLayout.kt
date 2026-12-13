@@ -7,11 +7,26 @@ import android.text.Layout
 import android.text.TextPaint
 import java.util.WeakHashMap
 import kotlin.math.max
+import kotlin.math.min
 
 /**
  * 针对中文的断行排版处理-by hoodie13
  * 因为StaticLayout对标点处理不符合国人习惯，继承Layout
  *
+ * 相邻标点挤压（mtsk kern 语义）**不在本类里做**，而是由 [PunctuationSqueeze] 在上游把挤压量
+ * 直接扣进逐字宽度数组（`TextChapterLayout` 的 `widthsArray`），本类拿到的 [widths] 已经是压过的。
+ * 理由：同一份宽度既喂本类断行、也喂 `TextChapterLayout` 逐列画字符，两处各算一次必然对不上
+ * （夹在行界的标点对只会在一处被压），所以扣减点只能有一个。
+ *
+ * 两条会与挤压叠加、改动宽度时必须一起回归的路径：
+ * - 九宫格「邻字外推」：`TextChapterLayout.computeNeighborPush` 的 `widthAdd` 加在挤压之后的
+ *   宽度上，同一个字符会同时带上「挤压扣减」与「外推加宽」；
+ * - 命中字距：断行宽度见 `layoutWidthsArray`（widthsArray + 命中留白副本），列坐标另按留白
+ *   让位，挤压必须在两者分叉**之前**完成，否则断行位置与列坐标会打架。
+ *
+ * @param compressedCharWidths 逐字符挤压量（[PunctuationSqueeze] 的产物，按字符偏移索引）。
+ *   本轮只写入不读取，留给档 3 的推入式避头尾复用：推入阶段需要知道「这个标点已经被压掉多少」
+ *   才能判断还能不能再往里推进。
  * @param ignorePunctRules true = 无视中文标点禁则：行满时一律按宽度正常断行，
  *   收尾标点可出现在行首（连带放行：开引号可出现在行尾、不再做标点压缩）。
  *   默认 false，保持原有的行首/行尾禁则与压缩行为。
@@ -24,6 +39,7 @@ class ZhLayout(
     words: List<String>,
     widths: List<Float>,
     indentSize: Int,
+    val compressedCharWidths: FloatArray? = null,
     private val ignorePunctRules: Boolean = false
 ) : Layout(text, textPaint, width, Alignment.ALIGN_NORMAL, 0f, 0f) {
     companion object {
@@ -34,7 +50,6 @@ class ZhLayout(
     var lineStart = IntArray(defaultCapacity)
     var lineWidth = FloatArray(defaultCapacity)
     private var lineCount = 0
-    private val curPaint = textPaint
     private val cnCharWidth = cnCharWidthCache[textPaint]
         ?: getDesiredWidth("我", textPaint).also {
             cnCharWidthCache[textPaint] = it
@@ -209,20 +224,6 @@ class ZhLayout(
         return width < cnCharWidth
     }
 
-    private val gap = (cnCharWidth / 12.75).toFloat()
-    private fun getPostPancOffset(string: String): Float {
-        val textRect = Rect()
-        curPaint.getTextBounds(string, 0, 1, textRect)
-        return max(textRect.left.toFloat() - gap, 0f)
-    }
-
-    private fun getPrePancOffset(string: String): Float {
-        val textRect = Rect()
-        curPaint.getTextBounds(string, 0, 1, textRect)
-        val d = max(cnCharWidth - textRect.right.toFloat() - gap, 0f)
-        return cnCharWidth / 2 - d
-    }
-
     fun getDesiredWidth(string: String, paint: TextPaint): Float {
         var width = paint.measureText(string)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
@@ -279,4 +280,139 @@ class ZhLayout(
         return 0
     }
 
+}
+
+/**
+ * 相邻标点精确挤压（对齐 mtsk `CJK.swift:171-197` 的 kern 语义，见 `analysis/08-typeset-alignment.md` §2.2）。
+ *
+ * 做法与 Legado 原先的「行满溢出 → `exceed()` 整行均摊」完全不同：
+ * - 旧的：一行排不下才动，把溢出量 `溢出/行字数` 摊到整行每一处，单字约 0.05em —— 整行发虚；
+ * - 本对象：排之前就按字形包围盒算出这一对标点之间真正可压的留白，一次压 0.2em~0.5em，
+ *   只落在标点这一处。断行因此更早多进字，而两端对齐补回的空隙均摊到所有缝隙，于是
+ *   「这处比别处窄一截」的相对关系被保留（这正是 kern 的语义，不是「把宽度改小」）。
+ *
+ * 为什么必须在宽度数组上扣、而不是在 [ZhLayout] 里扣：断行与逐列绘制用的是同一份逐字宽度，
+ * 挤压只能有一个扣减点（详见 [ZhLayout] 类注释）。
+ *
+ * 公式（`em = textPaint.textSize`）：
+ * ```
+ * rightBlank(a) = max(0, advance(a) - ink(a).right)   // advance < 0.85em 的比例宽标点取 0
+ * leftBlank(b)  = max(0, ink(b).left)                // 同上
+ * amount = min(0.5em, rightBlank(a) + leftBlank(b) - 0.12em)，且要求 >= 0.2em
+ * ```
+ * `0.12em` 是最小留白（mtsk 的 `0.12em`，旧代码里 `cnCharWidth / 12.75 ≈ 0.078em` 是历史值），
+ * `0.2em` 是触发门槛，`0.5em` 是单处上限（全角压到半角为止）。
+ */
+internal object PunctuationSqueeze {
+
+    /** 推进量小于这个比例（相对 em）的字符视为半角/比例宽标点，不参与挤压 */
+    private const val PROPORTIONAL_EM = 0.85f
+
+    /** 标点之间必须保留的最小留白，mtsk 取 0.12em */
+    private const val MIN_GAP_EM = 0.12f
+
+    /** 单处最多压到半角 */
+    private const val MAX_SQUEEZE_EM = 0.5f
+
+    /** 小于这个量就别压了，压了也看不出来，还平白打乱断行 */
+    private const val MIN_APPLY_EM = 0.2f
+
+    /**
+     * 参与挤压的标点 BMP 查表（收尾 ∪ 起首）。
+     *
+     * 两档都进表是因为 mtsk 的判定是 `isPunctuation(a) && isPunctuation(b)`（收尾 ∪ 起首），
+     * a 只要求「是标点」而不限定收尾类。第二字符也必须是标点：标点后跟汉字时那段留白是句读的
+     * 正常间距，压掉就成了「逗号贴字」，比不压更难看。用 BooleanArray 而不是 `Set<String>`：
+     * 这段循环每段正文每个字符都要跑一次，单字符 `toString()` + 哈希会持续制造垃圾。
+     */
+    private val squeezePunct: BooleanArray = BooleanArray(Char.MAX_VALUE.code + 1).also { table ->
+        (PunctuationRules.COMPRESSIBLE_CLOSE + PunctuationRules.COMPRESSIBLE_OPEN).forEach { punct ->
+            if (punct.length == 1) table[punct[0].code] = true
+        }
+    }
+
+    /**
+     * 把挤压量扣进 [widths]（逐字符推进量，0 表示代理对/组合符的续位），并返回逐字符挤压量。
+     *
+     * @return 长度与 [text] 相同的挤压量数组；这一段落一处都没压时返回 null（调用方零成本）。
+     *   数组按字符偏移索引，档 3 的推入式避头尾要靠它判断「这个标点还剩多少余量」。
+     */
+    fun applyToCharWidths(text: String, widths: FloatArray, paint: TextPaint): FloatArray? {
+        if (text.length < 2) return null
+        val em = paint.textSize
+        if (em <= 0f) return null
+        val minGap = MIN_GAP_EM * em
+        val maxSqueeze = MAX_SQUEEZE_EM * em
+        val minApply = MIN_APPLY_EM * em
+        // 每段落只 new 一个 Rect，循环里复用；别每字符新建造成 GC 抖动
+        val rect = Rect()
+        var compressed: FloatArray? = null
+        var index = 0
+        while (index < text.length - 1) {
+            val code = text[index].code
+            if (code >= squeezePunct.size || !squeezePunct[code]) {
+                index++
+                continue
+            }
+            val advanceA = widths[index]
+            if (advanceA <= 0f) {
+                index++
+                continue
+            }
+            // 下一个「簇的基字」：跳过宽度为 0 的续位（代理对低半、组合符）与零宽字符
+            var next = index + 1
+            while (next < text.length && (widths[next] <= 0f || isZeroWidthChar(text[next]))) next++
+            if (next >= text.length) break
+            // 只有「标点 + 标点」这一对才压（mtsk 同口径），标点后跟汉字不动
+            val nextCode = text[next].code
+            if (nextCode >= squeezePunct.size || !squeezePunct[nextCode]) {
+                index++
+                continue
+            }
+            val rightBlank = trailingBlank(paint, text, index, advanceA, em, rect)
+            val leftBlank = leadingBlank(paint, text, next, widths[next], em, rect)
+            val amount = min(maxSqueeze, rightBlank + leftBlank - minGap)
+            if (amount >= minApply) {
+                widths[index] = advanceA - amount
+                val target = compressed ?: FloatArray(text.length).also { compressed = it }
+                target[index] = amount
+            }
+            index++
+        }
+        return compressed
+    }
+
+    /** 收尾标点右侧的真实留白（字形墨水盒右缘到推进量之间） */
+    private fun trailingBlank(
+        paint: Paint,
+        text: String,
+        index: Int,
+        advance: Float,
+        em: Float,
+        rect: Rect,
+    ): Float {
+        if (advance < PROPORTIONAL_EM * em) return 0f
+        paint.getTextBounds(text, index, index + 1, rect)
+        return max(0f, advance - rect.right)
+    }
+
+    /** 起首标点左侧的真实留白 */
+    private fun leadingBlank(
+        paint: Paint,
+        text: String,
+        index: Int,
+        advance: Float,
+        em: Float,
+        rect: Rect,
+    ): Float {
+        if (advance < PROPORTIONAL_EM * em) return 0f
+        paint.getTextBounds(text, index, index + 1, rect)
+        return max(0f, rect.left.toFloat())
+    }
+
+    /** 与 `TextChapterLayout.isZeroWidthChar` 同口径：这些字符不占宽度，找下一簇时要跳过 */
+    private fun isZeroWidthChar(char: Char): Boolean {
+        val code = char.code
+        return code == 8203 || code == 8204 || code == 8205 || code == 8288
+    }
 }
