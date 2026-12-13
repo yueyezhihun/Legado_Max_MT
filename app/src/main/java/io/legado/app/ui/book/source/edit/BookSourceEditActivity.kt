@@ -162,7 +162,8 @@ class BookSourceEditActivity :
      */
     override fun onActivityCreated(savedInstanceState: Bundle?) {
         // JS 单文件书源没有规则字段可填：任何入口进来都直接转到代码编辑页
-        if (savedInstanceState == null && redirectToJsEditorIfNeeded(intent)) return
+        // XBS 源在 P1 没有可编辑内容：提示后退出（否则规则 getter 会把空规则写进库里）
+        if (savedInstanceState == null && redirectJsOrXbsSourceIfNeeded(intent)) return
         softKeyboardTool.attachToWindow(window)
         initView()
         viewModel.initData(intent) {
@@ -190,8 +191,8 @@ class BookSourceEditActivity :
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        // singleTask 复用时同样要拦住 JS 源：直接转代码编辑页
-        if (redirectToJsEditorIfNeeded(intent)) return
+        // singleTask 复用时同样要拦住 JS 源（转代码编辑页）与 XBS 源（提示后退出）
+        if (redirectJsOrXbsSourceIfNeeded(intent)) return
         if (viewModel.bookSource != null) {
             locateFieldFromIntent(intent)
         }
@@ -222,14 +223,26 @@ class BookSourceEditActivity :
     private var truncateOnLastResume: Boolean? = null
 
     /**
-     * JS 单文件书源（mainJs 非空）一律转代码编辑页。
+     * JS 单文件书源（mainJs 非空）一律转代码编辑页；XBS 源（xbsRaw 非空）在 P1 直接拦下。
      *
-     * @return true 表示已重定向，本页不要再做任何初始化
+     * XBS 为什么必须在这里拦：本页 [getSource] 与 bind 流程会调用 `getSearchRule()`
+     * 等五个 getter，而它们（BookSource.kt:139 起）在规则字段为 null 时会 **new 一个空对象
+     * 并回写字段**，保存后 XBS 源的 `ruleSearch..ruleContent` 就从 NULL 变成一堆空规则。
+     * 那会毁掉 P2 依赖的「XBS 源规则字段必须保持 NULL」不变量：P2 上线后会拿空规则去执行，
+     * 而且事后极难诊断。所以必须在 bind 之前就退出去。
+     *
+     * @return true 表示已重定向 / 已拦截，本页不要再做任何初始化
      */
-    private fun redirectToJsEditorIfNeeded(sourceIntent: Intent): Boolean {
+    private fun redirectJsOrXbsSourceIfNeeded(sourceIntent: Intent): Boolean {
         val sourceUrl = sourceIntent.getStringExtra(BookSourceEditLauncher.EXTRA_SOURCE_URL)
             ?: return false
         if (sourceUrl.isBlank()) return false
+        if (BookSourceEditLauncher.isXbsSource(sourceUrl)) {
+            // 必须给出提示再退：静默 finish 会让人以为"点了没反应、App 坏了"
+            toastOnUi(XBS_NEEDS_KERNEL_MESSAGE)
+            finish()
+            return true
+        }
         if (!BookSourceEditLauncher.isJsSource(sourceUrl)) return false
         jsSourceEditRedirect.launch {
             putExtra(CodeEditActivity.EXTRA_JS_SOURCE_URL, sourceUrl)

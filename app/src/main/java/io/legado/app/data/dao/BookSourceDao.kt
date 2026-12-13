@@ -297,6 +297,16 @@ interface BookSourceDao {
     )
     fun hasMainJs(key: String): Int?
 
+    /**
+     * 只判断是否是 XBS 源（`xbsRaw` 非空），避免把整包原文读进内存。
+     * 书源不存在时返回 null。
+     */
+    @Query(
+        "select case when (xbsRaw is not null and trim(xbsRaw) <> '') then 1 else 0 end " +
+            "from book_sources where bookSourceUrl = :key",
+    )
+    fun hasXbsRaw(key: String): Int?
+
     @Query("select * from book_sources_part where bookSourceUrl = :key")
     fun getBookSourcePart(key: String): BookSourcePart?
 

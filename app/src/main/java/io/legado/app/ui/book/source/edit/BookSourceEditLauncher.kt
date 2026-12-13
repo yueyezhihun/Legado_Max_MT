@@ -11,7 +11,8 @@ import kotlinx.coroutines.withContext
  * 书源编辑的统一入口。
  *
  * JS 单文件书源（`mainJs` 非空）没有规则字段可填，任何界面进入编辑都应直接进代码编辑页；
- * 其余书源继续进规则编辑页（[BookSourceEditActivity]）。
+ * XBS 源（`xbsRaw` 非空）在 P1 只入库不执行，没有任何可编辑内容，进编辑页会被直接拦下
+ * （提示后退出，见 [BookSourceEditActivity]）；其余书源继续进规则编辑页。
  *
  * 除本入口外，[BookSourceEditActivity] 自身也有一道兜底重定向，防止新增入口漏改。
  */
@@ -26,6 +27,15 @@ object BookSourceEditLauncher {
      */
     fun isJsSource(sourceUrl: String): Boolean =
         appDb.bookSourceDao.hasMainJs(sourceUrl) == 1
+
+    /**
+     * 该地址是否是 XBS 源（`xbsRaw` 非空）。
+     *
+     * 注意：主线程可调用（单条主键查询，只取一个 int，不把整包原文读进内存）。
+     * 书源不存在时按普通书源处理。
+     */
+    fun isXbsSource(sourceUrl: String): Boolean =
+        appDb.bookSourceDao.hasXbsRaw(sourceUrl) == 1
 
     fun jsEditIntent(context: Context, sourceUrl: String): Intent =
         Intent(context, CodeEditActivity::class.java).apply {

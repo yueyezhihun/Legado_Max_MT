@@ -17,6 +17,7 @@ import io.legado.app.help.config.AppConfig
 import io.legado.app.help.source.clearExploreKindsCache
 import io.legado.app.help.source.exploreKinds
 import io.legado.app.help.source.renderRole
+import io.legado.app.help.xbs.isXbsSource
 import io.legado.app.model.Debug
 import io.legado.app.model.debug.DebugCategory
 import io.legado.app.model.debug.DebugEvent
@@ -702,7 +703,8 @@ object McpServer {
                 "bookSourceType" to it.bookSourceType,
                 "bookSourceUrl" to it.bookSourceUrl,
                 "enabled" to it.enabled,
-                "isJsSource" to it.isJsSource()
+                "isJsSource" to it.isJsSource(),
+                "isXbsSource" to it.isXbsSource()
             )
         }
         return toolResult(
