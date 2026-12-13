@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write # 失败时把 gradle 日志推到 ci-logs tag
+  contents: write # 需要把日志推到 ci-logs tag
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -51,18 +51,19 @@ jobs:
           RAW_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
           RAW_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: |
-          # 所有输出同时进日志文件，失败时能被推到 ci-logs tag
+          # 所有输出同时进日志文件，便于推到 ci-logs tag 回看
           exec > >(tee "$RUNNER_TEMP/build.log") 2>&1
           set -u
 
           echo "== 环境检查 =="
-          echo "secret 原始长度: KEYSTORE_BASE64=${#KEYSTORE_BASE64} STORE_PASSWORD=${#RAW_STORE_PASSWORD} KEY_ALIAS=${#RAW_KEY_ALIAS} KEY_PASSWORD=${#RAW_KEY_PASSWORD}"
+          echo "secret 原始长度: base64=${#KEYSTORE_BASE64} storePass=${#RAW_STORE_PASSWORD} alias=${#RAW_KEY_ALIAS} keyPass=${#RAW_KEY_PASSWORD}"
 
           KS_B64=$(printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n ')
           STORE_PASS=$(printf '%s' "$RAW_STORE_PASSWORD" | tr -d '\r\n')
           KEY_ALIAS=$(printf '%s' "$RAW_KEY_ALIAS" | tr -d '\r\n ')
           KEY_PASS=$(printf '%s' "$RAW_KEY_PASSWORD" | tr -d '\r\n')
-          echo "清洗后长度: base64=${#KS_B64} store=${#STORE_PASS} alias=[$KEY_ALIAS] key=${#KEY_PASS}"
+          echo "清洗后长度: base64=${#KS_B64} storePass=${#STORE_PASS} alias=[$KEY_ALIAS] keyPass=${#KEY_PASS}"
+          echo "base64 前 32 字符: ${KS_B64:0:32}"
 
           if [ -z "$KS_B64" ]; then
             echo "!! 缺少 secret: RELEASE_KEYSTORE_BASE64"
@@ -72,16 +73,17 @@ jobs:
           printf '%s' "$KS_B64" | base64 -d > "$RUNNER_TEMP/mtsk-release.jks" 2>"$RUNNER_TEMP/b64.err" || {
             echo "!! base64 解码失败:"; cat "$RUNNER_TEMP/b64.err"; exit 1; }
 
-          SIZE=$(stat -c%s "$RUNNER_TEMP/mtsk-release.jks")
-          SHA=$(sha256sum "$RUNNER_TEMP/mtsk-release.jks" | cut -d' ' -f1)
-          echo "解码后大小: $SIZE 字节（期望 4356）"
-          echo "sha256: $SHA"
-          echo "期望sha: e9302f507789296db659584abd4092c768bc559cae69635fd13955381411e78b"
+          echo "解码后大小: $(stat -c%s "$RUNNER_TEMP/mtsk-release.jks") 字节（期望 4356）"
+          echo "sha256: $(sha256sum "$RUNNER_TEMP/mtsk-release.jks" | cut -d' ' -f1)"
+          echo "期望  : e9302f507789296db659584abd4092c768bc559cae69635fd13955381411e78b"
 
           echo "== keytool 校验 =="
-          keytool -list -keystore "$RUNNER_TEMP/mtsk-release.jks" -storepass "$STORE_PASS" 2>&1 | tail -6
-          if [ "${PIPESTATUS[0]}" -ne 0 ]; then
-            echo "!! 用 RELEASE_STORE_PASSWORD 打不开密钥库：密码不对"
+          if ! keytool -list -keystore "$RUNNER_TEMP/mtsk-release.jks" -storepass "$STORE_PASS" 2>&1 | tail -6; then
+            echo "!! 用 RELEASE_STORE_PASSWORD 打不开密钥库（密码不正确）"
+            exit 1
+          fi
+          if ! keytool -list -keystore "$RUNNER_TEMP/mtsk-release.jks" -storepass "$STORE_PASS" 2>/dev/null | grep -q "PrivateKeyEntry"; then
+            echo "!! 密钥库里没有私钥条目"
             exit 1
           fi
 
@@ -92,12 +94,43 @@ jobs:
             echo "SIGN_KEY_PASS=$KEY_PASS"
           } >> "$GITHUB_ENV"
 
-      - name: 发布失败日志到 ci-logs tag
-        if: failure()
+      - name: Build Signed Release APK
+        id: build
+        if: steps.sign.outcome == 'success'
+        continue-on-error: true
+        run: |
+          chmod +x gradlew
+          set -o pipefail
+          ./gradlew assembleAppMaxRelease \
+            -PRELEASE_STORE_FILE="$SIGN_STORE_FILE" \
+            -PRELEASE_STORE_PASSWORD="$SIGN_STORE_PASS" \
+            -PRELEASE_KEY_ALIAS="$SIGN_KEY_ALIAS" \
+            -PRELEASE_KEY_PASSWORD="$SIGN_KEY_PASS" \
+            --parallel --daemon --stacktrace 2>&1 | tee -a "$RUNNER_TEMP/build.log"
+
+      - name: 校验产物签名
+        id: verify
+        if: steps.build.outcome == 'success'
+        continue-on-error: true
+        run: |
+          exec >> "$RUNNER_TEMP/build.log" 2>&1
+          set -u
+          APKS=$(find app/build/outputs/apk/appMax/release -name '*.apk' | sort)
+          echo "== 产物 =="
+          echo "$APKS"
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort | tail -1)
+          echo "apksigner: $APKSIGNER"
+          for f in $APKS; do
+            echo "--- $f ($(stat -c%s "$f") 字节)"
+            "$APKSIGNER" verify --print-certs "$f" | head -8
+          done
+
+      - name: 发布日志到 ci-logs tag
+        if: always()
         run: |
           LOG="$RUNNER_TEMP/build.log"
           [ -f "$LOG" ] || echo "(没有构建日志)" > "$LOG"
-          # ci-logs tag 是公开的，推送前把密钥/密码抹掉
+          # ci-logs tag 是公开的：推送前把密码抹掉
           tail -c 80000 "$LOG" \
             | sed -e "s#$(printf '%s' "${SIGN_STORE_PASS:-@@none@@}" | sed 's/[#&]/\\&/g')#***#g" \
                   -e "s#$(printf '%s' "${SIGN_KEY_PASS:-@@none@@}" | sed 's/[#&]/\\&/g')#***#g" \
@@ -106,22 +139,23 @@ jobs:
           git init -q
           cp ../ci-last-error.log .
           {
-            echo "# CI 失败日志（release）"
+            echo "# CI 日志（release）"
             echo
             echo "- commit: $GITHUB_SHA"
             echo "- run: https://github.com/${{ github.repository }}/actions/runs/$GITHUB_RUN_ID"
+            echo "- 任务结果: sign=${{ steps.sign.outcome }} build=${{ steps.build.outcome }} verify=${{ steps.verify.outcome }}"
             echo
           } > meta.md
           git -c user.email=ci@users.noreply.github.com -c user.name=ci add .
-          git -c user.email=ci@users.noreply.github.com -c user.name=ci commit -qm "ci failure: $GITHUB_SHA"
+          git -c user.email=ci@users.noreply.github.com -c user.name=ci commit -qm "ci log: $GITHUB_SHA"
           git tag -f ci-logs
           git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
           git push -f origin refs/tags/ci-logs
 
-      - name: 标记构建失败
-        if: failure()
+      - name: 标记失败
+        if: steps.sign.outcome != 'success' || steps.build.outcome != 'success'
         run: |
-          echo "release 构建失败，日志已推到 ci-logs tag" >&2
+          echo "签名或打包失败，日志见 ci-logs tag" >&2
           exit 1
 
       - name: Upload Release APK
