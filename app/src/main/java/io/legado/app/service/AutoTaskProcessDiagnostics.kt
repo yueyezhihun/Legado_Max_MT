@@ -53,6 +53,9 @@ internal object AutoTaskProcessDiagnostics {
     }
 
     private fun recordHistoricalExits(context: Context) {
+        // lint 的 NewApi 只认方法内的直接判断，不看调用点的 SDK 分支（上面那个 if 它追不到），
+        // 所以这里再判一次；两处都留着，读代码的人一眼能看出这是 API 30+ 才有的接口
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
         try {
             val manager = context.getSystemService(ActivityManager::class.java) ?: return
             val now = System.currentTimeMillis()
