@@ -48,8 +48,14 @@ class XbsHtmlDocument internal constructor(
      * 空表达式按 libxml2 的 `/` 语义返回根元素（规格 8.3 第 4 条）。
      */
     override fun select(xpath: String): List<XbsNode> {
-        val effective = if (xpath.isBlank()) "/" else xpath
-        return XbsHtmlSelection.select(mirror, mirror.document, effective, scoped = false)
+        // 空表达式 = `/` = **根元素**（规格 8.3 第 4 条），不是「根节点的子节点集」。
+        // DOM 的 `/` 求值返回的是 Document 节点本身，tagName() 会是 `#document`，
+        // 所以这里直接给 documentElement，等价于 libxml2 的 `xmlDocGetRootElement`。
+        if (xpath.isBlank()) {
+            val root = mirror.document.documentElement
+            return if (root == null) emptyList() else listOf(XbsHtmlNode(root, mirror))
+        }
+        return XbsHtmlSelection.select(mirror, mirror.document, xpath, scoped = false)
     }
 
     /** 供 T5 的 JS 桥与 T2 直接拿 W3C 根用（不额外暴露 jsoup 类型）。 */

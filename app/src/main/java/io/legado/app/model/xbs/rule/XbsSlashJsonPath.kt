@@ -2,6 +2,7 @@ package io.legado.app.model.xbs.rule
 
 import com.google.gson.JsonArray
 import com.google.gson.JsonElement
+import com.google.gson.JsonObject
 import com.google.gson.JsonPrimitive
 
 /**
@@ -29,9 +30,10 @@ import com.google.gson.JsonPrimitive
  *
  * ## 纯 JVM、零 Android
  *
- * 只认 `Map` / `List` / 标量。Gson 的 `JsonObject` 实现了 `Map<String, JsonElement>`、
- * `JsonArray` 实现了 `List<JsonElement>`，所以 T3 直接把 Gson 树丢进来就能用，
- * 不需要先转成 Kotlin 集合（转一遍就多一次拷贝，而且会丢掉数字/字符串的类型区分）。
+ * 只认 `Map` / `List` / 标量，外加 Gson 的 `JsonObject` / `JsonArray`。
+ * **注意：Gson 的 `JsonObject` / `JsonArray` 既不实现 `Map` 也不实现 `List`**
+ * （只实现 `Iterable`），必须显式分支；否则每条斜杠规则都会静默落空 ——
+ * 整列结果变空却不报错，是最难查的一类事故。
  */
 object XbsSlashJsonPath {
 
@@ -63,7 +65,25 @@ object XbsSlashJsonPath {
                 if (current == null) return null
             }
         }
-        return current
+        return normalize(current)
+    }
+
+    /**
+     * 把 Gson 容器拆成纯 Kotlin 的 `Map` / `List`，标量原样返回。
+     *
+     * 调用方（规则层 / 解析层）不该被迫认识 Gson 类型；而且 `JsonArray` 不是 `List`，
+     * 不拆就会让「整段数组」的规则拿到一个 `is List` 为 false 的对象。
+     * 标量保持 `JsonPrimitive`：它的 `toString()` 带引号这一行为被 `asText` 依赖。
+     */
+    private fun normalize(value: Any?): Any? = when (value) {
+        is JsonObject -> {
+            val map = LinkedHashMap<String, Any?>(value.size())
+            for ((key, item) in value.entrySet()) map[key] = normalize(item)
+            map
+        }
+
+        is JsonArray -> value.map { normalize(it) }
+        else -> value
     }
 
     /**
@@ -78,7 +98,7 @@ object XbsSlashJsonPath {
         is String -> value
         is CharSequence -> value.toString()
         is Number, is Boolean -> value.toString()
-        is JsonPrimitive -> if (value.isString) value.asString else value.asString
+        is JsonPrimitive -> value.asString
         is JsonElement -> value.toString()
         else -> value.toString()
     }
@@ -101,6 +121,7 @@ object XbsSlashJsonPath {
 
     private fun childByName(node: Any?, name: String): Any? = when (node) {
         is Map<*, *> -> node[name]
+        is JsonObject -> if (node.has(name)) node.get(name) else null
         // 列表上写名字不做任何隐式映射（标准 JSONPath 也是这个态度），当成未命中。
         else -> null
     }
@@ -108,7 +129,7 @@ object XbsSlashJsonPath {
     /**
      * 取数组下标。**必须同时认 `JsonArray` 和 `List`**。
      *
-     * Gson 的 `JsonArray` 只实现 `Iterable`，不实现 `java.util.List`（`JsonObject` 才实现 `Map`）。
+     * Gson 的 `JsonArray` 只实现 `Iterable`，**不实现 `java.util.List`**（`JsonObject` 同样不实现 `Map`）。
      * 只写 `node as? List<*>` 会让所有 `items[1]` 这类下标在 JSON 文档上一律落空 ——
      * 表现是搜索结果整列变空，而两侧都不报错，最难查。
      */
