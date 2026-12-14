@@ -7,10 +7,7 @@ import com.google.gson.stream.JsonReader
 import com.google.gson.stream.JsonToken
 import io.legado.app.data.entities.BookSource
 import io.legado.app.exception.NoStackTraceException
-import io.legado.app.model.xbs.XbsBookSourceMapper
-import io.legado.app.model.xbs.XbsFeature
-import io.legado.app.model.xbs.XbsCodec
-import io.legado.app.model.xbs.XbsFormatException
+import io.legado.app.model.xbsbridge.XbsApi
 import io.legado.app.model.jsSource.JsSourceConfig
 import io.legado.app.model.jsSource.JsSourceUpsert
 import io.legado.app.utils.GSON
@@ -139,9 +136,9 @@ internal suspend fun readBookSourceImportFromBytes(
     onSourceUrl: suspend (String) -> Unit,
 ): Int {
     val head = readHead(input, HEAD_PROBE_BYTES)
-    if (head.size < HEAD_PROBE_BYTES && XbsCodec.looksLikeXbs(head)) {
+    if (head.size < HEAD_PROBE_BYTES && XbsApi.looksLikeXbs(head)) {
         // 功能关掉时**不要**解包：解出来也是不能用的源，导入成功等于给了用户一个假象。
-        XbsFeature.requireEnabled()
+        XbsApi.require()
         return readXbsImport(head, onSource)
     }
     if (!String(head, StandardCharsets.UTF_8).contains('\uFFFD')) {
@@ -151,7 +148,7 @@ internal suspend fun readBookSourceImportFromBytes(
     }
     val bytes = head + input.readBounded(NON_TEXT_MAX_BYTES)
     // 头部已确认不是 UTF-8 文本，解不开 XBS 就是别的二进制文件，不要掉进 JS 分支
-    if (!XbsCodec.looksLikeXbs(bytes)) {
+    if (!XbsApi.looksLikeXbs(bytes)) {
         throw NoStackTraceException(INVALID_XBS_MESSAGE)
     }
     return readXbsImport(bytes, onSource)
@@ -163,8 +160,11 @@ internal suspend fun readBookSourceImportFromBytes(
  */
 private suspend fun readXbsImport(bytes: ByteArray, onSource: (BookSource) -> Unit): Int {
     val sources = try {
-        XbsBookSourceMapper.mapAll(XbsCodec.decodeToString(bytes))
-    } catch (_: XbsFormatException) {
+        XbsApi.require().importSources(bytes)
+    } catch (e: NoStackTraceException) {
+        // 总开关关闭时透出内核自己的文案（「已在设置中关闭」），别翻成「文件格式不对」
+        throw e
+    } catch (_: Exception) {
         throw NoStackTraceException(INVALID_XBS_MESSAGE)
     }
     for (source in sources) {

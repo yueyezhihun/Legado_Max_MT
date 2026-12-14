@@ -21,7 +21,7 @@ import io.legado.app.exception.TocEmptyException
 import io.legado.app.help.IntentData
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.source.exploreKinds
-import io.legado.app.model.xbs.isXbsSource
+import io.legado.app.help.book.isXbsSource
 import io.legado.app.model.CheckSource
 import io.legado.app.model.CheckSourceResultEvent
 import io.legado.app.model.Debug

@@ -33,8 +33,8 @@ import io.legado.app.lib.dialogs.alert
 import io.legado.app.lib.dialogs.selector
 import io.legado.app.lib.theme.accentColor
 import io.legado.app.lib.theme.backgroundColor
-import io.legado.app.model.xbs.XBS_NEEDS_KERNEL_MESSAGE
-import io.legado.app.model.xbs.isXbsSource
+import io.legado.app.help.book.XBS_NEEDS_KERNEL_MESSAGE
+import io.legado.app.help.book.isXbsSource
 import io.legado.app.lib.theme.primaryColor
 import io.legado.app.ui.about.AppLogDialog
 import io.legado.app.ui.book.search.SearchActivity

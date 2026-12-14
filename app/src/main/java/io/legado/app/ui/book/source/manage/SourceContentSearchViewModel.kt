@@ -4,7 +4,7 @@ import android.app.Application
 import com.google.gson.JsonObject
 import io.legado.app.base.BaseViewModel
 import io.legado.app.data.appDb
-import io.legado.app.model.xbs.isXbsSource
+import io.legado.app.help.book.isXbsSource
 import io.legado.app.utils.FileUtils
 import io.legado.app.utils.GSON
 import io.legado.app.utils.stackTraceStr

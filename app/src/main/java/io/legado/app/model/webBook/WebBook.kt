@@ -14,10 +14,9 @@ import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.help.http.StrResponse
 import io.legado.app.help.source.exploreInfoMapList
 import io.legado.app.help.source.getBookType
-import io.legado.app.model.xbs.isXbsSource
+import io.legado.app.help.book.isXbsSource
 import io.legado.app.model.Debug
 import io.legado.app.model.jsSource.JsSourceBook
-import io.legado.app.model.xbs.action.XbsWebBook
 import io.legado.app.model.jsSource.isJsSource
 import io.legado.app.model.analyzeRule.AnalyzeRule
 import io.legado.app.model.analyzeRule.AnalyzeRule.Companion.setCoroutineContext
@@ -106,10 +105,10 @@ object WebBook {
         shouldBreak: ((size: Int) -> Boolean)? = null
     ): ArrayList<SearchBook> {
         FlowLogRecorder.setOperation(bookSource.bookSourceUrl, "搜索")
-        // XBS 源走内核（见 [XbsWebBook]）。这里排在任何规则 getter 之前 —— 那些 getter 在规则为 null 时
+        // XBS 源走内核（见 [io.legado.app.model.xbsbridge.XbsApi]）。这里排在任何规则 getter 之前 —— 那些 getter 在规则为 null 时
         // 会 new 一个空规则对象并回写书源，一次调用就把 XBS 源污染成「规则为空的普通源」，不可逆。
         if (bookSource.isXbsSource()) {
-            return XbsWebBook.searchAwait(bookSource, key, page, filter)
+            return XbsApi.require().search(bookSource, key, page, filter)
         }
         // 单文件 JS 书源：脚本抓取，不走规则解析链
         if (bookSource.isJsSource()) {
@@ -212,7 +211,7 @@ object WebBook {
         // 请求参数由 XbsExploreSynthesizer 从芯片选择翻回 `params.filter` / `params.filters`。
         // 这条判定必须排在 `isJsSource()` 与任何规则 getter 之前（getter 会把空规则写回源）。
         if (bookSource.isXbsSource()) {
-            return XbsWebBook.exploreAwait(bookSource, url, page)
+            return XbsApi.require().explore(bookSource, url, page)
         }
         if (bookSource.isJsSource()) {
             return JsSourceBook.exploreAwait(bookSource, url, page)
@@ -308,7 +307,7 @@ object WebBook {
     ): Book {
         FlowLogRecorder.setOperation(bookSource.bookSourceUrl, "详情")
         if (bookSource.isXbsSource()) {
-            return XbsWebBook.getBookInfoAwait(bookSource, book, canReName)
+            return XbsApi.require().bookInfo(bookSource, book, canReName)
         }
         if (bookSource.isJsSource()) {
             return JsSourceBook.getBookInfoAwait(bookSource, book, canReName)
@@ -444,7 +443,7 @@ object WebBook {
         FlowLogRecorder.setOperation(bookSource.bookSourceUrl, "目录")
         // 返回类型是 Result，用 failure 而不是抛：调用方都按 Result 处理，抛会绕过它们的错误分支
         if (bookSource.isXbsSource()) {
-            return XbsWebBook.getChapterListAwait(bookSource, book)
+            return XbsApi.require().chapterList(bookSource, book)
         }
         if (bookSource.isJsSource()) {
             return JsSourceBook.getChapterListAwait(bookSource, book)
@@ -544,7 +543,7 @@ object WebBook {
         // XBS 源：内核一次性返回整份目录，包成单次发射的 Flow，复用上层的增量保存与字段回填。
         if (bookSource.isXbsSource()) {
             return flow {
-                val chapters = XbsWebBook.getChapterListAwait(bookSource, book).getOrThrow()
+                val chapters = XbsApi.require().chapterList(bookSource, book).getOrThrow()
                 emit(PartialChapterList(chapters, isComplete = true))
             }
         }
@@ -696,7 +695,7 @@ object WebBook {
     ): String {
         FlowLogRecorder.setOperation(bookSource.bookSourceUrl, "正文")
         if (bookSource.isXbsSource()) {
-            return XbsWebBook.getContentAwait(bookSource, book, bookChapter, needSave)
+            return XbsApi.require().chapterContent(bookSource, book, bookChapter, needSave)
         }
         if (bookSource.isJsSource()) {
             return JsSourceBook.getContentAwait(
@@ -787,7 +786,7 @@ object WebBook {
         // XBS 源没有懒加载（内核一次抓完），也**不能**继续往下走：下一行 getContentRule()
         // 会在规则为 null 时 new 空规则并回写书源，把 XBS 源永久污染成规则源。
         if (bookSource.isXbsSource()) {
-            return Pair(XbsWebBook.getContentAwait(bookSource, book, bookChapter), null)
+            return Pair(XbsApi.require().chapterContent(bookSource, book, bookChapter), null)
         }
         val contentRule = bookSource.getContentRule()
         if (contentRule.content.isNullOrEmpty()) {

@@ -17,7 +17,7 @@ import io.legado.app.help.config.AppConfig
 import io.legado.app.help.source.clearExploreKindsCache
 import io.legado.app.help.source.exploreKinds
 import io.legado.app.help.source.renderRole
-import io.legado.app.model.xbs.isXbsSource
+import io.legado.app.help.book.isXbsSource
 import io.legado.app.model.Debug
 import io.legado.app.model.debug.DebugCategory
 import io.legado.app.model.debug.DebugEvent
