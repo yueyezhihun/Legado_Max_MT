@@ -1,5 +1,6 @@
 package io.legado.app.model.xbs.net
 
+import io.legado.app.model.xbs.contract.XbsCachePolicy
 import io.legado.app.model.xbs.contract.XbsHostEnv
 import io.legado.app.model.xbs.contract.XbsRawResponse
 import io.legado.app.model.xbs.contract.XbsRequestSpec
@@ -20,13 +21,22 @@ import java.nio.charset.Charset
  * 解码与 `responseFormatType` 归 [XbsResponseProcessor]，翻页归 [XbsPaginationImpl]。
  *
  * 已实现：`#` 哨兵防御性短路、`requestDelay`（钳 60s）、`tryCount` 重试、GET 拼参、
- * POST 请求体与 Content-Type 兜底、重定向后的最终 URL、响应头与状态码。
- * 尚未接：`cachePolicy` / `cacheTime` / `cacheKey`（缓存实现排在下一批；
- * `95txt` 链路默认 `cacheTime=0`，本批不影响 M1/M2 验收）。
+ * POST 请求体与 Content-Type 兜底、重定向后的最终 URL、响应头与状态码，
+ * 以及进程内响应缓存（[XbsTransportCache]；命中时**不发请求、也不走 delay**）。
+ *
+ * 缓存的四档 `cachePolicy` 按原生语义接好了：`Refresh` 跳过读但仍写、`OfflineFirst` 过期也用、
+ * `OfflineOnly` 只读（未命中抛 [XbsTransportException.CacheMiss]）、`Default` 过期即重新请求。
+ * **默认不缓存**：只有源自己配了 `cacheTime > 0` 才读写缓存（原生同样是这个语义）。
  */
 class XbsTransportImpl(
     private val hostEnv: XbsHostEnv,
     private val clients: XbsHttpClientProvider,
+    private val cache: XbsTransportCache = XbsTransportCache(),
+    /**
+     * 缓存的归属标识（书源 key）。`null` 表示本实例只服务一个源 —— 装配层若复用同一个
+     * 传输层实例服务多个源，**必须**把源标识传进来，否则两个源打同一个 URL 会互相命中共用。
+     */
+    private val cacheScope: String? = null,
 ) : XbsTransport {
 
     override suspend fun execute(spec: XbsRequestSpec): XbsRawResponse = withContext(Dispatchers.IO) {
@@ -38,11 +48,36 @@ class XbsTransportImpl(
             hostEnv.log(TAG, "hash sentinel, skip request: $url")
             throw XbsTransportException.HashSentinel(url)
         }
+
+        val cacheKey = cache.keyOf(spec, cacheScope)
+        if (cacheKey != null) {
+            // 只有源里显式配了 cacheTime（> 0）才读写缓存：未配置时按原生语义完全不缓存，
+            // 否则正文/目录的「重新加载」「防盗页重试」会读到过期内容。
+            val cacheable = spec.cacheTimeSeconds > 0L
+            val allowExpired = spec.cachePolicy == XbsCachePolicy.OfflineFirst ||
+                spec.cachePolicy == XbsCachePolicy.OfflineOnly
+            if (cacheable && spec.cachePolicy != XbsCachePolicy.Refresh) {
+                val hit = cache.get(cacheKey, allowExpired)
+                if (hit != null) {
+                    hostEnv.log(TAG, "cache hit ${hit.bytes.size}B ${hit.url}")
+                    return@withContext hit
+                }
+            }
+            // 只读策略：缓存里没有就报错（原生 cachePolicy==cacheOnly 也是直接抛缓存未命中）
+            if (spec.cachePolicy == XbsCachePolicy.OfflineOnly) {
+                throw XbsTransportException.CacheMiss()
+            }
+        }
+
         if (spec.requestDelayMs > 0) {
             // 源里给的 delay 不可信：超大值在时间换算上会溢出，最多等一分钟
             delay(spec.requestDelayMs.coerceAtMost(MAX_DELAY_MS))
         }
-        fetchWithRetry(spec, url)
+        val raw = fetchWithRetry(spec, url)
+        if (cacheKey != null && spec.cacheTimeSeconds > 0L && raw.code in 200..299) {
+            cache.put(spec, cacheKey, raw)
+        }
+        raw
     }
 
     private fun fetchWithRetry(spec: XbsRequestSpec, url: String): XbsRawResponse {

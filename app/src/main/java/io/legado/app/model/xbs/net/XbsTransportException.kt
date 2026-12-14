@@ -16,6 +16,9 @@ sealed class XbsTransportException(message: String) : Exception(message) {
 
     class HttpStatus(val code: Int) : XbsTransportException("HTTP $code")
 
+    /** `cachePolicy` 为「只读缓存」且没命中（原生 `XBSTransportError.cacheMiss`）。 */
+    class CacheMiss : XbsTransportException("缓存中没有该响应（cachePolicy=cacheOnly）")
+
     class Network(cause: Throwable) :
         XbsTransportException("网络请求失败：${cause.message ?: cause.javaClass.simpleName}")
 }

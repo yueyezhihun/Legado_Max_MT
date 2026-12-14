@@ -148,8 +148,15 @@ class HttpServer(port: Int) : NanoHTTPD(port) {
                     }
 
                     returnData = when (uri) {
-                        "/getBookSource" -> BookSourceController.getSource(parameters)
-                        "/getBookSources" -> BookSourceController.sources
+                        // 这两个接口是把源"交出去"的地方：XBS 源（xbsRaw 是整份原始源 JSON，一条几十 KB）
+                        // 不能随回包外泄，也不能只剥掉载荷留个"骨架源"让人导回去——统一在这里过滤掉，
+                        // 并带上体积上限保护。见 BookSourceExportSanitizer 的 KDoc。
+                        "/getBookSource" -> BookSourceExportSanitizer.sanitizeResponse(
+                            BookSourceController.getSource(parameters)
+                        )
+                        "/getBookSources" -> BookSourceExportSanitizer.sanitizeResponse(
+                            BookSourceController.sources
+                        )
                         "/getBookshelf" -> BookController.bookshelf
                         "/getChapterList" -> BookController.getChapterList(parameters)
                         "/refreshToc" -> BookController.refreshToc(parameters)
