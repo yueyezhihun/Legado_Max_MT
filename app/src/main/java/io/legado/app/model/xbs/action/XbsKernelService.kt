@@ -422,7 +422,13 @@ class XbsKernelService(
         } catch (e: Exception) {
             throw XbsActionException("$stage: 构造请求失败：${e.message}", e)
         }
-        report.step("$stage:request")
+        // 请求形态进报告：XBS 的正文常常是「POST + 自定义 body + 签名头」的多段协议，
+        // 只记「发了请求」在排查时等于没记 —— 服务端回一个十几字节的错误 JSON 时，
+        // 唯一能分辨的是 method / url 尾部 / body 长度 / 头数量。
+        report.step(
+            "$stage:request:${spec.method} body=${spec.body?.length ?: 0} " +
+                "h=${spec.httpHeaders.size} ${spec.url.take(150)}"
+        )
         val raw = try {
             transport.execute(spec)
         } catch (e: Exception) {
@@ -439,6 +445,11 @@ class XbsKernelService(
             else -> raw.text.ifEmpty { processed.toString() }
         }
         report.step("$stage:decoded:${text.length}")
+        if (text.length <= SMALL_RESPONSE_CHARS) {
+            // 小响应基本都是错误体（`{"code":-1}` 这类），原文进报告才能判断是签名、
+            // 参数还是设备登记没生效。
+            report.step("$stage:text=${text.replace('\n', ' ').take(180)}")
+        }
         val doc = runCatching {
             if (spec.responseFormat == XbsResponseFormat.Json) {
                 selectors.parseJson(text) as XbsDocument
@@ -696,6 +707,9 @@ class XbsKernelService(
 
         /** 规格 §703 的硬上限（50 页）；参数再大也不越过它。 */
         const val MAX_CONTENT_PAGES = 50
+
+        /** 小于这个长度的响应按「错误体」处理，把原文记进报告（正常正文都是几千字符）。 */
+        const val SMALL_RESPONSE_CHARS = 200
 
     }
 }
