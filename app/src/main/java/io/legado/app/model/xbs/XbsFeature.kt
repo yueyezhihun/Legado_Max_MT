@@ -35,8 +35,16 @@ object XbsFeature {
     /** 当前安装包是否属于支持 XBS 的 flavor。 */
     fun isSupportedFlavor(): Boolean = BuildConfig.FLAVOR in SUPPORTED_FLAVORS
 
-    /** 全局是否可用：flavor 支持 **且** 用户没在设置里关掉。 */
-    fun isEnabled(): Boolean = isSupportedFlavor() && appCtx.getPrefBoolean(PreferKey.xbsExperimental, true)
+    /**
+     * 全局是否可用：flavor 支持 **且** 用户没在设置里关掉。
+     *
+     * 读偏好时吞掉异常：纯 JVM 单测里没有 `appCtx` 初始化，这里若抛异常，会把
+     * 「跟开关无关的用例」也一起弄红（而且报错点在测试的远端，很难看出是开关引起的）。
+     * 读不到偏好时按**开**处理 —— 真机上偏好一定读得到，单测里也不该因此改变内核行为。
+     */
+    fun isEnabled(): Boolean = isSupportedFlavor() && runCatching {
+        appCtx.getPrefBoolean(PreferKey.xbsExperimental, true)
+    }.getOrDefault(true)
 
     /**
      * 功能关闭时抛一条**可读**的业务错误。
