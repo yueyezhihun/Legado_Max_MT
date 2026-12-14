@@ -161,8 +161,14 @@ class XbsKernelService(
         return try {
             val doc = fetchDocument(section, params, report, STAGE_DETAIL)
             // 详情页的所有字段都在文档根上求值（没有 list 一说）
+            val fields = parseFields(doc, doc, section, params)
+            val parsed = applyJsParser(
+                section, params,
+                if (fields.isEmpty()) doc.raw() else fields,
+                report, STAGE_DETAIL,
+            )
             XbsDetailResult(
-                book = parseFields(doc, doc, section, params),
+                book = dictOf(parsed) ?: fields,
                 report = report.collectFallback(),
             )
         } catch (e: XbsJsFallbackRequiredException) {
@@ -229,9 +235,26 @@ class XbsKernelService(
                         responseUrl = currentUrl,
                         bookJson = bookJsonOf(book),
                     )
-                    val doc = fetchDocument(section, params, report, "$STAGE_TOC:$page")
+                    val doc = try {
+                        fetchDocument(section, params, report, "$STAGE_TOC:$page")
+                    } catch (e: XbsActionException) {
+                        // 第 1 页失败就是真失败（书源不可用），照旧抛；
+                        // 第 2 页起失败只把聚合停在这里 —— 已经抓到的章节是有效数据，
+                        // 为了后面某一页的 403/超时把整个目录判成「无法显示」，
+                        // 表现就是「目录空白」，比少几章严重得多。
+                        if (page <= 1) throw e
+                        report.error("$STAGE_TOC:第 $page 页失败，已保留前 ${page - 1} 页：${e.message}")
+                        pageItems = emptyList()
+                        return@collect ""
+                    }
                     pageItems = parseList(doc, section, params, report, "$STAGE_TOC:$page")
                         .mapNotNull { toChapterItem(it) }
+                    if (pageItems.isEmpty()) {
+                        // 空页 = 源已经到底（或这一页被拦了）。再往下翻只会把同样内容再请求一遍，
+                        // 而且会给「目录一路请求到 maxPage」这种事故续命。
+                        report.step("$STAGE_TOC:page=$page 没有章节，停止聚合")
+                        return@collect ""
+                    }
                     // 空串 = 没有下一页（规则没配 / XPath 落空 / 脚本自己返回空）。
                     rules.evaluateNextPageUrl(doc, doc, section, params)?.trim().orEmpty()
                 },
@@ -312,12 +335,30 @@ class XbsKernelService(
                 )
                 if (parsedTitle.isNotEmpty()) firstTitle = parsedTitle
             }
-            // 正文走 evaluateContent 而不是 evaluate：剥不剥 HTML 必须由规则层按
-            // 「阶段 + moreKeys.removeHtmlKeys 白名单」判（Parse1 一律不剥、正文在 Parse2 一律剥）。
-            // 在这里自己判会漏掉源级 removeHtmlRegex，且与列表页口径分叉。
-            bodies.add(rules.evaluateContent(doc, doc, section, params))
+            // 配了 JSParser 的源，正文**必须走 Parse1**：脚本要拿 `result.content` 里的 HTML 标签
+            // 做正则提取（`SPEC:1552` 陷阱 9），先剥标签等于毁掉它的输入。
+            // 没配 JSParser 才走 evaluateContent（Parse2，直接给出可排版的纯文本）。
+            val hasJsParser = rules.hasJsParser(section)
+            val rawContent = if (hasJsParser) {
+                rules.evaluateField(
+                    doc, doc, XbsNormalRuleKeys.CONTENT, section, params, XbsParsePhase.Parse1,
+                )
+            } else {
+                rules.evaluateContent(doc, doc, section, params)
+            }
+            val docNext = rules.evaluateNextPageUrl(doc, doc, section, params).orEmpty()
+            // parse1：与 iOS 同形 —— 正文动作的 parse1 是「字段字典」，JSParser 从中读 result.content。
+            val parse1 = linkedMapOf<String, Any?>(
+                XbsNormalRuleKeys.CONTENT to rawContent,
+                "title" to firstTitle,
+                XbsNormalRuleKeys.NEXT_PAGE_URL to docNext,
+            )
+            val after = applyJsParser(section, params, parse1, report, "$STAGE_CONTENT:$page")
+            // JSParser 返回字符串 → 直接就是正文（番茄这类清洗型脚本）；
+            // 返回字典 → 取里面的 content（键名归一仍在上层映射，这里只取值）。
+            bodies.add(contentOf(after, rawContent))
             lastContent = bodies.last()
-            lastNext = rules.evaluateNextPageUrl(doc, doc, section, params).orEmpty()
+            lastNext = nextPageUrlOf(after) ?: docNext
             next = lastNext
         }
         val content = bodies.filter { it.isNotEmpty() }.joinToString(CONTENT_JOINER)
@@ -392,15 +433,131 @@ class XbsKernelService(
         report: XbsRunReport,
         stage: String,
     ): List<XbsBookDict> {
-        val listRule = section.rule(XbsNormalRuleKeys.LIST).orEmpty()
-        if (listRule.isEmpty()) throw XbsActionException("$stage: 源没有配置 ${XbsNormalRuleKeys.LIST} 规则")
+        val parse1 = parse1OfList(doc, section, params, report, stage)
+        val effective = applyJsParser(section, params, parse1, report, stage)
+        return itemsOf(effective, stage, report)
+    }
+
+    /**
+     * 列表动作的 parse1（`XBSResponseParser.swift:81-154`）。
+     *
+     * 三种形状：
+     * - 配了 `list`：`{list: [每项的 23 键字典], nextPageUrl?: …}`；
+     * - 只配了 `JSParser` / 什么字段都没配：**原始响应文本**（`hasFieldRules` 为假时
+     *   iOS 直接跳过 parse1，`SPEC:915`）——脚本自己解析整段；
+     * - 配了字段但没有 `list`：也回落原始文本（详情类动作由 `parseFields` 处理，不走这里）。
+     *
+     * `nextPageUrl` 一并放进 parse1 是刻意的：分组目录的 JSParser 要靠它决定卷与卷的衔接。
+     */
+    private suspend fun parse1OfList(
+        doc: XbsDocument,
+        section: XbsSection,
+        params: XbsJsParams,
+        report: XbsRunReport,
+        stage: String,
+    ): Any? {
+        val listRule = section.rule(XbsNormalRuleKeys.LIST)
+        val hasFieldRules = listRule != null ||
+            section.rule(XbsNormalRuleKeys.CONTENT) != null ||
+            XbsNormalRuleKeys.ALL.any { section.rule(it) != null }
+        if (!hasFieldRules) {
+            report.step("$stage:parse1=raw")
+            return doc.raw()
+        }
+        if (listRule.isNullOrEmpty()) {
+            if (rules.hasJsParser(section)) {
+                // 只有 JSParser 的源：把整段响应交给脚本，不要在这里抛「没配 list」
+                report.step("$stage:parse1=raw")
+                return doc.raw()
+            }
+            throw XbsActionException("$stage: 源没有配置 ${XbsNormalRuleKeys.LIST} 规则")
+        }
         // 节点**只能**从 evaluateNodes 出来：路径求值在离开 path 阶段前就把命中归一成字符串
         // （iOS `valueForPath` 语义），普通 evaluate 再也不会吐节点。
         val nodes = rules.evaluateNodes(doc, doc, listRule, section, params)
         report.step("$stage:items=${nodes.size}")
-        if (nodes.isEmpty()) return emptyList()
-        return nodes.map { node -> parseFields(doc, node, section, params) }
+        val list = nodes.map { node -> parseFields(doc, node, section, params) }
             .filter { it.isNotEmpty() }
+        val out = LinkedHashMap<String, Any?>()
+        out[XbsNormalRuleKeys.LIST] = list
+        rules.evaluateNextPageUrl(doc, doc, section, params)?.let {
+            out[XbsNormalRuleKeys.NEXT_PAGE_URL] = it
+        }
+        return out
+    }
+
+    /**
+     * 有 `JSParser` 就跑它，返回值取代 parse1（`XBSResponseParser.swift:43-51`）。
+     *
+     * 没配 JSParser 时**原样返回 parse1** —— 这是「没有 JSParser 的源行为完全不变」的实现保证：
+     * 一条分支都不多走，连 `report.step` 都不多记。
+     *
+     * 脚本跑不了（Rhino 不支持 / 需要 V8 而逃生通道没接）时**保留 parse1 继续**而不是整页报废：
+     * 少了后处理最坏是数据不全，整页报错则是「这个源不能用」，前者可以修，后者只能换源。
+     * 原因写进报告，用户与日志都看得见。
+     */
+    private suspend fun applyJsParser(
+        section: XbsSection,
+        params: XbsJsParams,
+        parse1: Any?,
+        report: XbsRunReport,
+        stage: String,
+    ): Any? {
+        if (!rules.hasJsParser(section)) return parse1
+        return try {
+            val after = rules.evaluateJsParser(section, params, parse1)
+            report.step("$stage:jsParser=${after?.javaClass?.simpleName ?: "null"}")
+            after ?: parse1
+        } catch (e: XbsJsFallbackRequiredException) {
+            report.jsFallbackReason = e.reason
+            report.error("$stage: JSParser 未能执行：${e.reason}")
+            parse1
+        }
+    }
+
+    /** 从 JSParser/parse1 的返回值里取列表：字典取 `list` 键，直接是数组就用数组。 */
+    private fun itemsOf(value: Any?, stage: String, report: XbsRunReport): List<XbsBookDict> {
+        val raw: Any? = if (value is Map<*, *>) value[XbsNormalRuleKeys.LIST] else value
+        val list = raw as? List<*> ?: run {
+            report.step("$stage:list=absent")
+            return emptyList()
+        }
+        return list.mapNotNull { dictOf(it) }
+    }
+
+    /**
+     * 扁平化成 [XbsBookDict]（`Map<String, String>`）。
+     *
+     * 只收标量：JS 返回的对象里可能带嵌套字典/数组（番茄的 `intro` 偶尔是对象），
+     * 塞进 `Map<String,String>` 只能 `toString()` 出一串调试文本，宁可不放。
+     */
+    private fun dictOf(value: Any?): XbsBookDict? {
+        val map = value as? Map<*, *> ?: return null
+        val out = LinkedHashMap<String, String>()
+        map.forEach { (k, v) ->
+            val key = k?.toString() ?: return@forEach
+            when (v) {
+                null -> Unit
+                is String -> out[key] = v
+                is Number, is Boolean -> out[key] = v.toString()
+                else -> Unit
+            }
+        }
+        return out.takeIf { it.isNotEmpty() }
+    }
+
+    /** JSParser 返回字符串就直接当正文；返回字典则取 `content`；其余回落 parse1 的正文。 */
+    private fun contentOf(value: Any?, fallback: String): String = when (value) {
+        is String -> value
+        is Map<*, *> -> value[XbsNormalRuleKeys.CONTENT] as? String ?: fallback
+        else -> fallback
+    }
+
+    private fun nextPageUrlOf(value: Any?): String? {
+        val map = value as? Map<*, *> ?: return null
+        return (map[XbsNormalRuleKeys.NEXT_PAGE_URL] as? String)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
     }
 
     /**
