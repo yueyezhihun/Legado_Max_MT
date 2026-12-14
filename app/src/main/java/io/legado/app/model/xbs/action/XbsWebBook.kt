@@ -170,13 +170,17 @@ object XbsWebBook {
     ): Result<List<BookChapter>> {
         return runCatching {
             val config = configOf(source)
-            val host = config.host()
             val tocUrl = book.tocUrl.ifBlank { book.bookUrl }
             val result = kernel().chapterList(config, tocUrl, book.toXbsDict())
             Debug.log(source.bookSourceUrl, result.report.describe("toc"), state = 30)
             val chapters = result.chapters.mapIndexed { index, item ->
                 BookChapter(
-                    url = resolve(host, item.url),
+                    // 章节地址**按源给的原文存**，不在这里补成绝对地址：这个值只会被原样
+                    // 传回内核当 `params.queryInfo.url`，而源自己的 `requestInfo` 才决定怎么拼
+                    // （95txt 写 `if (u.indexOf('http') !== 0) u = host + u`，番茄直接把整串当 id 用）。
+                    // 提前补绝对地址会让番茄拿到 `https://…/7229…`、拼出 `item_id=https%3A…`，
+                    // 接口只回一个十几字节的错误 JSON —— 正文永远为空。
+                    url = item.url,
                     title = item.title,
                     index = index,
                     baseUrl = tocUrl,

@@ -317,7 +317,11 @@ class XbsKernelService(
     ): XbsContentResult {
         val report = XbsRunReport()
         val section = source.section(XbsAction.ChapterContent)
-        val limit = maxPageCount.coerceIn(1, MAX_CONTENT_PAGES)
+        // 页数上限取「调用方给的」与「源自己声明的 `moreKeys.maxPage`」的较小值。
+        // 后者没配按 1（iOS 二进制行为，`XBSResponseParser.swift:130`）：正文页的「下一页」
+        // 很多是指向下一章，按调用方的 50 页硬翻会把 50 个章节串成一章（番茄这类
+        // `nextPageUrl` 恒返回非空、`maxPage: 2` 的两段式协议源尤其明显）。
+        val limit = minOf(maxPageCount.coerceIn(1, MAX_CONTENT_PAGES), maxPageOf(section))
         var next = inputUrl
         var firstTitle = chapterTitle.orEmpty()
         val bodies = ArrayList<String>(1)
@@ -328,6 +332,10 @@ class XbsKernelService(
             page++
             val params = XbsJsParams.of(
                 configJson = section.configJson(),
+                // `params.pageIndex` 必须给：香色的正文按页区分协议（番茄第 1 页是
+                // `POST registerkey` 登记设备、第 2 页才签名取正文），写成 undefined 会让
+                // `params.pageIndex == 1` 恒假，第 1 页就落进「已登记」分支。
+                pageIndex = page,
                 queryInfoJson = queryInfoOf(next),
                 lastResponseJson = if (bodies.isEmpty()) null else lastResponseOf(lastContent, lastNext),
                 responseUrl = next,

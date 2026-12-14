@@ -89,14 +89,18 @@ class XbsJsRequestInfoEvaluator(
         val headers = map[KEY_HTTP_HEADERS].toHeaders() ?: defaultHeaders
         val method = when {
             (map[KEY_METHOD] as? String).orEmpty().isNotBlank() -> map[KEY_METHOD].toString().uppercase()
-            map[KEY_POST] == true -> "POST"
+            // `POST` 在香色源里写成 `1` / `true` / `"1"` 都有，只判 `== true` 会把 POST 降级成 GET
+            isTruthy(map[KEY_POST]) -> "POST"
             else -> "GET"
         }
         return XbsRequestSpec(
             url = url,
             httpHeaders = headers,
             method = method,
-            body = (map[KEY_BODY] as? String)?.takeIf { it.isNotBlank() },
+            // 香色把 POST 的请求体叫 `httpParams`（`body` 只是兼容写法）。
+            // 番茄正文第一段是 `POST registerkey`，请求体正是 `httpParams` —— 不给就是空 POST，
+            // 接口回一个十几字节的错误 JSON，正文永远为空。
+            body = ((map[KEY_HTTP_PARAMS] ?: map[KEY_BODY]) as? String)?.takeIf { it.isNotBlank() },
             charset = (map[KEY_CHARSET] as? String)?.takeIf { it.isNotBlank() },
             responseFormat = responseFormatOf(section, map[KEY_RESPONSE_FORMAT_TYPE]),
             cacheTimeSeconds = cacheTimeOf(section, map[KEY_CACHE_TIME]),
@@ -127,6 +131,14 @@ class XbsJsRequestInfoEvaluator(
         }.coerceAtLeast(0L)
     }
 
+    /** 香色的布尔写法：`true` / `1` / `"1"` / `"true"` 都算真。 */
+    private fun isTruthy(value: Any?): Boolean = when (value) {
+        is Boolean -> value
+        is Number -> value.toDouble() != 0.0
+        is String -> value.trim().equals("true", true) || value.trim() == "1"
+        else -> false
+    }
+
     private fun String?.requireUrl(): String {
         val url = this?.trim().orEmpty()
         if (url.isEmpty()) throw IllegalStateException("requestInfo 求值结果没有 url")
@@ -147,6 +159,7 @@ class XbsJsRequestInfoEvaluator(
         const val KEY_METHOD = "method"
         const val KEY_POST = "POST"
         const val KEY_BODY = "body"
+        const val KEY_HTTP_PARAMS = "httpParams"
         const val KEY_CHARSET = "charset"
         const val KEY_RESPONSE_FORMAT_TYPE = "responseFormatType"
         const val KEY_CACHE_TIME = "cacheTime"
