@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="xbs_experimental_t">XBS 实验功能</string>
+    <string name="xbs_experimental_s">香色闺阁（.xbs）书源的执行内核。该格式是私人格式，协议与签名随站点变化，已冻结维护：只修内核自身缺陷，不再为单个站点做协议逆向。关闭后无法导入或使用这类书源。</string>
+</resources>

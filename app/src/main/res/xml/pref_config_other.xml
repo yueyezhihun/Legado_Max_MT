@@ -373,6 +373,13 @@
             android:title="@string/record_heap_dump_t"
             app:iconSpaceReserved="false" />
 
+        <io.legado.app.lib.prefs.SwitchPreference
+            android:defaultValue="true"
+            android:key="xbsExperimental"
+            android:summary="@string/xbs_experimental_s"
+            android:title="@string/xbs_experimental_t"
+            app:iconSpaceReserved="false" />
+
     </io.legado.app.lib.prefs.PreferenceCategory>
 
 

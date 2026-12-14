@@ -15,6 +15,7 @@ import io.legado.app.help.book.removeAllBookType
 import io.legado.app.help.source.exploreInfoMapList
 import io.legado.app.help.source.getBookType
 import io.legado.app.model.Debug
+import io.legado.app.model.xbs.XbsFeature
 import io.legado.app.model.xbs.contract.XbsBookDict
 import io.legado.app.model.xbs.contract.XbsKernelExecuting
 import io.legado.app.model.xbs.contract.XbsRunReport
@@ -239,6 +240,8 @@ object XbsWebBook {
      * 此刻解析不出来是内核的 bug，静默返回空会让用户以为「这个源没书」。
      */
     private fun configOf(source: BookSource): XbsSourceConfig {
+        // 五个公开入口（搜索/发现/详情/目录/正文）都从这里拿 config，门禁放这里就全覆盖了。
+        XbsFeature.requireEnabled()
         val raw = source.xbsRaw
         if (raw.isNullOrBlank()) {
             throw NoStackTraceException("该源没有 XBS 原文（xbsRaw 为空），无法执行内核")

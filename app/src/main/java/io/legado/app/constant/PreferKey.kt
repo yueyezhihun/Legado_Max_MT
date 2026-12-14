@@ -2,6 +2,8 @@ package io.legado.app.constant
 
 @Suppress("ConstPropertyName")
 object PreferKey {
+    /** XBS（香色闺阁）实验功能的**运行时总开关**，默认开；关掉后导入与执行都拒绝。 */
+    const val xbsExperimental = "xbsExperimental"
     const val language = "language"
     const val fontScale = "fontScale"
     const val themeMode = "themeMode"

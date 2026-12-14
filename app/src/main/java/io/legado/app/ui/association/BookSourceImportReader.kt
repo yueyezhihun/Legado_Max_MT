@@ -8,6 +8,7 @@ import com.google.gson.stream.JsonToken
 import io.legado.app.data.entities.BookSource
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.model.xbs.XbsBookSourceMapper
+import io.legado.app.model.xbs.XbsFeature
 import io.legado.app.model.xbs.XbsCodec
 import io.legado.app.model.xbs.XbsFormatException
 import io.legado.app.model.jsSource.JsSourceConfig
@@ -139,6 +140,8 @@ internal suspend fun readBookSourceImportFromBytes(
 ): Int {
     val head = readHead(input, HEAD_PROBE_BYTES)
     if (head.size < HEAD_PROBE_BYTES && XbsCodec.looksLikeXbs(head)) {
+        // 功能关掉时**不要**解包：解出来也是不能用的源，导入成功等于给了用户一个假象。
+        XbsFeature.requireEnabled()
         return readXbsImport(head, onSource)
     }
     if (!String(head, StandardCharsets.UTF_8).contains('\uFFFD')) {
