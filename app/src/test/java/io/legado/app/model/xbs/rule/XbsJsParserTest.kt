@@ -93,8 +93,8 @@ class XbsJsParserTest {
         val js = RecordingJs(XbsJsResult.Value("不该被调用"))
         val evaluator = XbsRuleEvaluator(FakeSelectorExecutor, js)
 
-        assertNull(evaluator.evaluateJsParser(section(jsParser = null), params(), emptyMap()))
-        assertNull(evaluator.evaluateJsParser(section(jsParser = "   "), params(), emptyMap()))
+        assertNull(evaluator.evaluateJsParser(section(jsParser = null), params(), null))
+        assertNull(evaluator.evaluateJsParser(section(jsParser = "   "), params(), null))
         assertEquals("没有 JSParser 时一次都不该调用运行时", 0, js.calls)
         assertTrue(!evaluator.hasJsParser(section()))
     }
@@ -144,5 +144,6 @@ class XbsJsParserTest {
         override fun actionConfig(): JsonObject = JsonObject()
         override fun rootConfig(): JsonObject = root
         override fun removeHtmlKeys(): Set<String> = emptySet()
+        override fun moreKeys(): JsonObject? = null
     }
 }
