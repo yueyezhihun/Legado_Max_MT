@@ -11,6 +11,8 @@ import io.legado.app.model.xbs.contract.XbsDocument
 import io.legado.app.model.xbs.contract.XbsJsParams
 import io.legado.app.model.xbs.contract.XbsKernelExecuting
 import io.legado.app.model.xbs.contract.XbsNode
+import io.legado.app.model.xbs.contract.XbsPagination
+import io.legado.app.model.xbs.contract.XbsPaginationOutcome
 import io.legado.app.model.xbs.contract.XbsParsePhase
 import io.legado.app.model.xbs.contract.XbsRequestInfoEvaluator
 import io.legado.app.model.xbs.contract.XbsResponseFormat
@@ -20,7 +22,9 @@ import io.legado.app.model.xbs.contract.XbsSection
 import io.legado.app.model.xbs.contract.XbsSelectorExecutor
 import io.legado.app.model.xbs.contract.XbsSourceConfig
 import io.legado.app.model.xbs.contract.XbsTransport
+import io.legado.app.model.xbs.net.XbsPaginationImpl
 import io.legado.app.model.xbs.net.XbsResponseProcessor
+import io.legado.app.model.xbs.net.XbsUrlResolver
 import io.legado.app.model.xbs.rule.XbsJsFallbackRequiredException
 import io.legado.app.model.xbs.rule.XbsNormalRuleKeys
 import io.legado.app.model.xbs.rule.XbsRuleEvaluator
@@ -52,6 +56,8 @@ class XbsKernelService(
     private val responses: XbsResponseProcessor,
     private val requestInfo: XbsRequestInfoEvaluator,
     private val rules: XbsRuleEvaluator,
+    /** 多页聚合状态机（目录/正文翻页）。默认实现见 [XbsPaginationImpl]。 */
+    private val pagination: XbsPagination = XbsPaginationImpl(),
 ) : XbsKernelExecuting {
 
     // ── 搜索 ────────────────────────────────────────────────────────────
@@ -167,6 +173,31 @@ class XbsKernelService(
 
     // ── 目录 ────────────────────────────────────────────────────────────
 
+    /**
+     * 目录抓取，**含多页聚合**（对位 iOS `XBSActionPipeline.pageLoop`，`:190-317`）。
+     *
+     * 语料实测：95txt / cuoceng / wcshuba 的 `chapterList` 都配了
+     * `moreKeys.maxPage`（8 / 10 / 10）且都有 `nextPageUrl` 规则。
+     * 只抓第一页的结果是「目录只有前 80 章」，用户翻到后面就是空的 —— 这是本方法必须循环的原因。
+     *
+     * ## 页码怎么往下走
+     *
+     * 三类源的 `nextPageUrl` 都是 `XPath||@js:` 双分支，`@js:` 分支用
+     * `params.responseUrl` 里的页码与取到的候选地址比大小，决定要不要翻页。所以：
+     * - 页码**不进 URL 模板**，推进靠「把上一页算出的 `nextPageUrl`（补成绝对地址）喂成下一页的
+     *   `queryInfo.url` / `responseUrl`」，正好对上 `requestInfo` 规则里
+     *   「先读 `params.queryInfo.url`、没有再退回 `params.responseUrl`」的写法；
+     * - 若下一页地址没换成，`requestInfo` 会退回同一个 URL，翻页退化成重复请求，
+     *   所以「本页与上一页完全相同」必须先判。
+     *
+     * ## 终止条件交给 [XbsPagination] 的状态机
+     *
+     * 五个终止条件（空白地址 / `#` 哨兵 / 重复页 / `maxPage` / 50 页硬上限）在
+     * [io.legado.app.model.xbs.net.XbsPaginationImpl] 里实现并单测，本方法只负责
+     * 「按页重组请求」与「合并去重」。`maxPage` 没配时**默认 1**（iOS 二进制行为，
+     * `XBSResponseParser.swift:130` 对目录/正文写 `maxPage = moreKeys.maxPage ?? 1`）：
+     * 很多源目录页的「下一页」其实指向下一本书，按 50 页硬翻会把别人的目录抓进来。
+     */
     override suspend fun chapterList(
         source: XbsSourceConfig,
         inputUrl: String,
@@ -174,28 +205,64 @@ class XbsKernelService(
     ): XbsChapterListResult {
         val report = XbsRunReport()
         val section = source.section(XbsAction.ChapterList)
-        val params = XbsJsParams.of(
-            configJson = section.configJson(),
-            queryInfoJson = queryInfoOf(inputUrl),
-            responseUrl = inputUrl,
-            bookJson = bookJsonOf(book),
-        )
-        return try {
-            val doc = fetchDocument(section, params, report, STAGE_TOC)
-            val items = parseList(doc, section, params, report, STAGE_TOC)
-            val chapters = items.mapNotNull { item ->
-                val title = item["title"] ?: item["bookName"] ?: return@mapNotNull null
-                val url = item["url"] ?: item["detailUrl"] ?: ""
-                XbsChapterItem(title = title, url = url)
-            }
-            XbsChapterListResult(chapters = chapters, report = report.collectFallback())
+        val host = source.host()
+        val maxPage = maxPageOf(section).coerceAtMost(XbsPaginationImpl.HARD_PAGE_LIMIT)
+        // 用 LinkedHashMap 而不是 MutableList：页与页之间常有重叠条目（源把上一页末尾也印在
+        // 下一页开头）。按地址去重、但**保留首次出现的顺序**，目录顺序不能乱。
+        val chapters = LinkedHashMap<String, XbsChapterItem>()
+        var pages = 0
+        var currentUrl = inputUrl
+        var previousPage: List<XbsChapterItem> = emptyList()
+        var pageItems: List<XbsChapterItem> = emptyList()
+        var lastNextPageUrl: String? = null
+        val outcome = try {
+            pagination.collect(
+                maxPage = maxPage,
+                fetchPage = { page ->
+                    pages = page
+                    val params = XbsJsParams.of(
+                        configJson = section.configJson(),
+                        queryInfoJson = queryInfoOf(currentUrl),
+                        lastResponseJson = lastNextPageUrl?.let {
+                            lastResponseOf(nextPageUrl = it, count = previousPage.size)
+                        },
+                        responseUrl = currentUrl,
+                        bookJson = bookJsonOf(book),
+                    )
+                    val doc = fetchDocument(section, params, report, "$STAGE_TOC:$page")
+                    pageItems = parseList(doc, section, params, report, "$STAGE_TOC:$page")
+                        .mapNotNull { toChapterItem(it) }
+                    // 空串 = 没有下一页（规则没配 / XPath 落空 / 脚本自己返回空）。
+                    rules.evaluateNextPageUrl(doc, doc, section, params)?.trim().orEmpty()
+                },
+                merge = { _, nextPageUrl ->
+                    // 本页与上一页完全相同 = 源没真的翻页（地址没换 / XPath 落空），
+                    // 再翻下去就是重复请求同一个地址，直接判终止。
+                    val duplicated = pageItems.isNotEmpty() && pageItems == previousPage
+                    if (!duplicated) {
+                        pageItems.forEach { chapter ->
+                            // 没有地址的章节（香色源允许 url 为空，正文可能靠 title 再查）不能共用
+                            // 空串 key，否则整页只剩一条。
+                            val key = chapter.url.ifEmpty { "title:${chapter.title}" }
+                            if (!chapters.containsKey(key)) chapters[key] = chapter
+                        }
+                        previousPage = pageItems
+                        lastNextPageUrl = nextPageUrl?.takeIf { it.isNotEmpty() }
+                        currentUrl = XbsUrlResolver.fullUrl(host, nextPageUrl.orEmpty())
+                    }
+                    !duplicated
+                },
+            )
         } catch (e: XbsJsFallbackRequiredException) {
             report.jsFallbackReason = e.reason
-            XbsChapterListResult(emptyList(), report.collectFallback())
+            XbsPaginationOutcome.Cancelled
         }
+        report.step("$STAGE_TOC:pages=$pages outcome=$outcome chapters=${chapters.size}")
+        return XbsChapterListResult(
+            chapters = chapters.values.toList(),
+            report = report.collectFallback(),
+        )
     }
-
-    // ── 正文 ────────────────────────────────────────────────────────────
 
     /**
      * 正文抓取。M2 只做「一页 + 可选的后续页」：
@@ -364,6 +431,33 @@ class XbsKernelService(
         addProperty("detailUrl", url)
     }.toString()
 
+    /**
+     * 一个列表项 → 一个目录项。
+     *
+     * `title` / `bookName` 与 `url` / `detailUrl` 两套键名都要认：香色源两种写法都有，
+     * 少认一个就是「目录只有一半条目」。
+     */
+    private fun toChapterItem(item: XbsBookDict): XbsChapterItem? {
+        val title = item["title"] ?: item["bookName"] ?: return null
+        val url = item["url"] ?: item["detailUrl"] ?: ""
+        return XbsChapterItem(title = title, url = url)
+    }
+
+    /** `moreKeys.maxPage`，**没配时按 1**（iOS 二进制行为，见 [chapterList] 的终止条件 4）。 */
+    private fun maxPageOf(section: XbsSection): Int {
+        val raw = section.moreKeys()?.get("maxPage")?.takeIf { it.isJsonPrimitive } ?: return 1
+        return runCatching { raw.asInt }.getOrDefault(1).coerceAtLeast(1)
+    }
+
+    private fun lastResponseOf(
+        nextPageUrl: String,
+        count: Int,
+    ): String = JsonObject().apply {
+        addProperty("nextPageUrl", nextPageUrl)
+        addProperty("count", count)
+    }.toString()
+
+    /** 正文分页用的上一页摘要：脚本读 `params.lastResponse.nextPageUrl` 决定下一跳。 */
     private fun lastResponseOf(content: String, nextPageUrl: String): String = JsonObject().apply {
         addProperty("content", content)
         addProperty("nextPageUrl", nextPageUrl)
@@ -405,6 +499,7 @@ class XbsKernelService(
 
         /** 规格 §703 的硬上限（50 页）；参数再大也不越过它。 */
         const val MAX_CONTENT_PAGES = 50
+
     }
 }
 
