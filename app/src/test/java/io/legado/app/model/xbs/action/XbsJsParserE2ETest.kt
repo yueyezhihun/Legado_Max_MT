@@ -274,11 +274,11 @@ class XbsJsParserE2ETest {
 
     private object FakeRequestInfo : XbsRequestInfoEvaluator {
         override suspend fun buildRequestInfo(section: XbsSection, params: XbsJsParams): XbsRequestSpec {
-            // 正文页是 HTML（要靠 <p>/<br> 还原换行），其余两个动作是 JSON 接口
-            val format = if (section.action == XbsAction.ChapterContent) {
-                XbsResponseFormat.Html
-            } else {
-                XbsResponseFormat.Json
+            // 跟随夹具源自己声明的 `responseFormatType`：写成固定值会让「无 JSParser」那条用例
+            // 把 HTML 夹具当 JSON 解析，直接掉进 JSONPath 分支（真实内核按 spec 分派，不会走错）。
+            val format = when (section.rule("responseFormatType")) {
+                "html" -> XbsResponseFormat.Html
+                else -> XbsResponseFormat.Json
             }
             return XbsRequestSpec(url = "$HOST/x", responseFormat = format)
         }

@@ -76,7 +76,9 @@ class XbsJsParserTest {
 
         val result = evaluator.evaluateJsParser(section, params, parse1)
 
-        assertEquals(listOf(mapOf("bookName" to "x")), result)
+        // 返回值是脚本原样给出的字典（`{list: …}`）。取列表是内核的事（`itemsOf`），
+        // 规则层不能替调用方拍平成数组 —— 正文动作要吃 `{content: …}`，扁平化在这里就丢了。
+        assertEquals(mapOf("list" to listOf(mapOf("bookName" to "x"))), result)
         val call = js.lastParams
         requireNotNull(call)
         assertEquals("parse1 必须作为第 3 参传进去", parse1, call.result)
