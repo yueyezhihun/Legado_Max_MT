@@ -220,6 +220,39 @@ class XbsRuleEvaluator(
     }
 
     /**
+     * 跑 `JSParser` —— 香色的「parse1 结束之后，用一个 JS 函数重排整页」。
+     *
+     * 语义照 `Parse/XBSResponseParser.swift:43-51`：**parse1 的结果作为第 3 参**，
+     * 脚本的返回值**取代** parse1（可以是字典，也可以是字符串）。
+     *
+     * @param parse1 类型是 `Any?` 而不是 Map，因为两种来源不同：
+     *   配了字段规则 / `list` / `content` 时是「按 23 键求值出的字典」；
+     *   一条规则都没配时是**原始响应文本**（`SPEC:915`，`list: '|'` 的源就靠脚本自己解析整段文本）。
+     * @param params **同一个** params 实例的数据：脚本要读 `params.keyWord` / `params.pageIndex` /
+     *   `params.nativeTool.setCache`（番茄 searchBook 真在用），所以这里只替换 `result`，
+     *   绝不新建一个「只含 result」的 params —— 那样前半页脚本会全部退化成 `undefined`。
+     * @return 脚本返回值；`null` 表示**没有 JSParser 规则**（或脚本返回了空值），
+     *   调用方此时保持 parse1 不变。有规则但脚本明确返回 `null` 时也走这条，
+     *   因为「后处理返回空」对调用方没有可用信息，保留 parse1 至少能给出空列表而不是崩。
+     */
+    suspend fun evaluateJsParser(
+        section: XbsSection,
+        params: XbsJsParams,
+        parse1: Any?,
+    ): Any? {
+        val rule = section.rule(XbsNormalRuleKeys.JS_PARSER)
+        if (rule.isNullOrBlank()) return null
+        val body = XbsJsParser.prepare(rule)
+        if (body.isEmpty()) return null
+        val callParams = XbsJsParams(params.configJson, params.paramsJson, parse1)
+        return callJs(section, body, callParams, XbsNormalRuleKeys.JS_PARSER)
+    }
+
+    /** 该动作段有没有 `JSParser`（调用方据此决定 parse1 要不要走 Parse1/原始响应）。 */
+    fun hasJsParser(section: XbsSection): Boolean =
+        !section.rule(XbsNormalRuleKeys.JS_PARSER).isNullOrBlank()
+
+    /**
      * 源级自定义剥标签正则（规格 `:668`）。
      *
      * 只从**源根**读，不从动作段读：它是清洗策略而不是字段规则，
@@ -271,9 +304,10 @@ class XbsRuleEvaluator(
                 // 所以查属性名恒为 null。它的 `text()` 就是属性值本身（iOS 同样取 `element.content`）。
                 isAttribute -> textOf(hit)
 
-                // 正文：必须先从原始 HTML 剥标签（<br>/<p> 才会变成换行），
-                // 再把 `&amp;` 还原成 `&` —— raw 由序列化产出，不还原会破坏媒体地址的查询参数。
-                key == XbsNormalRuleKeys.CONTENT ->
+                // 正文：**只在需要剥的相位**才剥（`shouldRemoveHtml` 对 content 在 Parse2 恒真、
+                // Parse1 恒假）。Parse1 必须把原始 HTML 交出去 —— 配了 `JSParser` 的源要靠
+                // `result.content` 里的标签做正则提取（`SPEC:1552` 陷阱 9），提前剥掉等于毁掉它的输入。
+                key == XbsNormalRuleKeys.CONTENT && removeHtml ->
                     XbsHtmlStripper.strip(hit.raw(), customTagRegex(section)).replace("&amp;", "&")
 
                 // 其余字段：text() 已是纯文本，**这里不再 strip**，否则会把字面量 `<` 改坏
@@ -367,7 +401,22 @@ class XbsRuleEvaluator(
             index == 0 -> node
             else -> null // 约定：null 表示「第 3 参不传」，由 JS 运行时物化成 undefined
         }
-        val callParams = XbsJsParams(params.configJson, params.paramsJson, third)
+        return callJs(section, body, XbsJsParams(params.configJson, params.paramsJson, third), key)
+    }
+
+    /**
+     * 真正调一次脚本（含 [fallbackJsRuntime] 降级）。
+     *
+     * 抽出来是因为 `JSParser` 与字段 `@js:` 用的是**同一套**降级语义：主运行时说
+     * 「这条规则我跑不了」就交给 V8 重跑，脚本自己抛错则原样上抛。分两份实现的话，
+     * 「JSParser 走不走逃生通道」会变成第二个要维护的分支，迟早与字段规则不一致。
+     */
+    private suspend fun callJs(
+        section: XbsSection,
+        body: String,
+        callParams: XbsJsParams,
+        key: String,
+    ): Any? {
         val functionName = jsFunctionName(section, body)
 
         val unsupported = when (val primary = jsRuntime.evalRule(functionName, body, callParams)) {
