@@ -1,6 +1,7 @@
 package io.legado.app.model.xbs
 
 import io.legado.app.constant.AppLog
+import io.legado.app.help.book.isXbsSource
 import io.legado.app.data.appDb
 import io.legado.app.model.xbs.action.XbsExploreSynthesizer
 import io.legado.app.model.xbs.contract.XbsSourceConfig

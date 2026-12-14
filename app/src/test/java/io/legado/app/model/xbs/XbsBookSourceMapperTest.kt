@@ -2,6 +2,7 @@ package io.legado.app.model.xbs
 
 import com.google.gson.JsonParser
 import io.legado.app.constant.BookSourceType
+import io.legado.app.help.book.isXbsSource
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
