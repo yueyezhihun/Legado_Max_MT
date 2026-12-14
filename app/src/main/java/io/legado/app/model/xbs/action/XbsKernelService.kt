@@ -241,9 +241,11 @@ class XbsKernelService(
                     val duplicated = pageItems.isNotEmpty() && pageItems == previousPage
                     if (!duplicated) {
                         pageItems.forEach { chapter ->
-                            // 没有地址的章节（香色源允许 url 为空，正文可能靠 title 再查）不能共用
-                            // 空串 key，否则整页只剩一条。
-                            val key = chapter.url.ifEmpty { "title:${chapter.title}" }
+                            // 去重键**必须**是「标题 + 地址」二元组，不能只用地址：
+                            // 95txt 真机目录里第 79/80 章共用同一个 `527990220.html`
+                            // （89/90、84/85 也是），只按地址去重会把这几章直接丢掉；
+                            // 反过来只按标题去重，同名不同书的「第1章」也会被折叠。
+                            val key = chapter.title + '\u0000' + chapter.url
                             if (!chapters.containsKey(key)) chapters[key] = chapter
                         }
                         previousPage = pageItems
