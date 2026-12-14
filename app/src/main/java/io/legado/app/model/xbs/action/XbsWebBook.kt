@@ -8,6 +8,8 @@ import io.legado.app.data.entities.SearchBook
 import io.legado.app.exception.ContentEmptyException
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.book.BookHelp
+import io.legado.app.help.book.ContentProcessor
+import io.legado.app.help.book.simulatedTotalChapterNum
 import io.legado.app.help.book.addType
 import io.legado.app.help.book.removeAllBookType
 import io.legado.app.help.source.exploreInfoMapList
@@ -116,6 +118,29 @@ object XbsWebBook {
         return books
     }
 
+    /**
+     * 按当前阅读进度回填 [Book] 的目录摘要字段（对位 `JsSourceBook.updateChapterSummary`）。
+     *
+     * 三个字段缺一不可，缺哪个就有一处界面是空的：
+     * - `totalChapterNum`：阅读界面与目录的「共 N 章」，**为 0 时目录直接空白**；
+     * - `latestChapterTitle`：书架/详情页的「最新章节」，也用来判断是否有更新；
+     * - `durChapterTitle`：目录里当前阅读位置的高亮标题。
+     *
+     * 标题一律走 [BookChapter.getDisplayTitle]，与声明式书源用同一套替换规则/简繁处理，
+     * 否则同一本书在 XBS 源与规则源下显示的名字会不一样。
+     */
+    private fun updateChapterSummary(book: Book, chapters: List<BookChapter>) {
+        val replaceRules = ContentProcessor.get(book).getTitleReplaceRules()
+        val replaceBook = book.toReplaceBook()
+        val useReplace = book.getUseReplaceRule()
+        book.totalChapterNum = chapters.size
+        book.durChapterTitle = chapters.getOrElse(book.durChapterIndex) { chapters.last() }
+            .getDisplayTitle(replaceRules, useReplace, replaceBook = replaceBook)
+        book.latestChapterTitle = chapters
+            .getOrElse(book.simulatedTotalChapterNum() - 1) { chapters.last() }
+            .getDisplayTitle(replaceRules, useReplace, replaceBook = replaceBook)
+    }
+
     /** 详情：补齐书名/作者（受 `canReName` 控制）、简介、封面、字数、最新章节。 */
     suspend fun getBookInfoAwait(
         source: BookSource,
@@ -162,6 +187,11 @@ object XbsWebBook {
                 throwIfSilentlyEmpty(source, "目录", result.chapters, result.report)
                 throw NoStackTraceException("目录为空")
             }
+            // 目录拿到了还不够：Legado 的阅读界面按 `book.totalChapterNum` 决定「有几章」，
+            // 不在这里回填就是「日志里有 500 章、点开目录一片空白」——别的源类型
+            // （[io.legado.app.model.jsSource.JsSourceBook]、声明式书源、本地书）都在各自
+            // 适配层里做了这件事，XBS 这条链路此前漏了。
+            updateChapterSummary(book, chapters)
             chapters
         }
     }

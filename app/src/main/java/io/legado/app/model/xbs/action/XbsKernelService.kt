@@ -522,7 +522,11 @@ class XbsKernelService(
             report.step("$stage:list=absent")
             return emptyList()
         }
-        return list.mapNotNull { dictOf(it) }
+        val items = list.mapNotNull { dictOf(it) }
+        // 层数太多时「拿到 list 却只剩 0 条」是最难查的一种：脚本回的对象里带嵌套数组/对象，
+        // dictOf 只收标量，条目会被整条丢掉。把「原始条数 → 可用条数」记下来，一眼能看出是脚本没数据还是归一丢的。
+        report.step("$stage:list=${list.size}->${items.size}")
+        return items
     }
 
     /**
