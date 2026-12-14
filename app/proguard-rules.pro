@@ -81,6 +81,15 @@
 # 不在 data.entities 包内，字段名被混淆会导致正式包恢复缓存时索引解析失败、.nb 文件无法复制
 -keep class io.legado.app.help.storage.BookCacheIndex{*;}
 -keep class io.legado.app.help.storage.ChapterCacheInfo{*;}
+# XBS 内核的 JS 宿主对象：`params.nativeTool` 与 `@js` 的节点视图都是 Rhino 按**方法名反射**
+# 调用的，没有任何 Kotlin 调用点，R8 会把方法名改掉/裁掉。release 包里的表现极隐蔽：
+# 脚本里 `params.nativeTool.md5Encode` 变成 undefined，`X_md5hex` 静默返回空串 →
+# 请求少一个 `x-ss-stub` 签名头、身份缓存也读写不到 → 服务端只回一个十几字节的错误体。
+-keep class io.legado.app.model.xbs.js.XbsNativeTool{*;}
+-keep interface io.legado.app.model.xbs.js.XbsNativeToolApi{*;}
+-keep class io.legado.app.model.xbs.js.XbsJsNodeObject{*;}
+-keep interface io.legado.app.model.xbs.js.XbsJsScopeAware{*;}
+
 # 缓存清单数据类：GSON 反射读写 book_cache/<书>/cache_manifest.json，
 # 字段名被混淆后 GSON 按名字匹配不到字段（chapters 退化成 LinkedTreeMap），
 # 缓存管理页会因 ClassCastException 崩溃、已缓存计数恒为 0

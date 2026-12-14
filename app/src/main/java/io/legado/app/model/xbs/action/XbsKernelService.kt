@@ -440,10 +440,11 @@ class XbsKernelService(
         } catch (e: Exception) {
             throw XbsActionException("$stage: 响应解析失败：${e.message}", e)
         }
-        val text = when (processed) {
-            is String -> processed
-            else -> raw.text.ifEmpty { processed.toString() }
-        }
+        // 文本一律从 `raw.text` 取：处理器对所有文本类格式都会回填它。
+        // **不要**退回 `processed.toString()` —— 那是节点/文档对象的默认 toString，
+        // 混淆后的 release 包会得到 `nq.c@a08623` 这种串，然后被当成响应体继续往下解析，
+        // 报错点飘到几层之外。
+        val text = if (processed is String) processed else raw.text
         report.step("$stage:decoded:${text.length}")
         if (text.length <= SMALL_RESPONSE_CHARS) {
             // 小响应基本都是错误体（`{"code":-1}` 这类），原文进报告才能判断是签名、
