@@ -1,6 +1,7 @@
 package io.legado.app.web
 
 import io.legado.app.api.ReturnData
+import io.legado.app.constant.BookSourceType
 import io.legado.app.data.entities.BookSource
 import io.legado.app.utils.GSON
 import org.junit.Assert.assertEquals
@@ -30,7 +31,7 @@ class BookSourceExportSanitizerTest {
         bookSourceUrl = "https://xbs.example.com/$index",
         bookSourceName = "香色源$index",
         bookSourceGroup = "香色闺阁",
-        bookSourceType = 0,
+        bookSourceType = BookSourceType.default,
         enabled = index % 2 == 0,
         xbsRaw = """{"香色源$index":{"sourceName":"香色源$index",""" +
             """"pad":"${"x".repeat(rawChars)}"}}"""
