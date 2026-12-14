@@ -58,6 +58,7 @@ import io.legado.app.help.source.SourceRecycleBinHelp
 import io.legado.app.help.storage.Backup
 import io.legado.app.lib.theme.ThemeTransition
 import io.legado.app.model.BookCover
+import io.legado.app.model.js.WebViewJsEngine
 import io.legado.app.model.xbsbridge.XbsApi
 import io.legado.app.service.AutoTaskScheduler
 import io.legado.app.service.AutoTaskService
@@ -135,6 +136,10 @@ class App : Application() {
             // 只存引用、不建 WebView，所以放这条 IO 协程里没有主线程开销；
             // 不绑的话第一次降级会抛「未绑定 Context」，而那时用户已经在读正文了。
             XbsApi.impl?.bindJsFallback(this@App)
+            // 给阅读引擎的普通 JS 规则（@js）绑一条 WebView 逃生通道：Rhino 缺 DOM 时降级到 V8。
+            // 与上面一样只存 applicationContext、不建 WebView（首次降级才懒创建），
+            // 不绑的话那条降级路径会一直判"通道不可用"，用户只会看到规则照旧失败。
+            WebViewJsEngine.bind(this@App)
             // 初始化封面
             BookCover.toString()
             // 初始化书架匹配器（轻量查询，全局共享）

@@ -6,6 +6,7 @@ import com.google.gson.internal.LinkedTreeMap
 import com.script.CompiledScript
 import com.script.buildScriptBindings
 import com.script.rhino.RhinoScriptEngine
+import io.legado.app.constant.AppLog
 import io.legado.app.constant.AppPattern.JS_PATTERN
 import io.legado.app.constant.AppPattern.WebJS_PATTERN
 import io.legado.app.data.entities.BaseBook
@@ -23,6 +24,9 @@ import io.legado.app.help.http.CookieStore
 import io.legado.app.help.source.getShareScope
 import io.legado.app.model.Debug
 import io.legado.app.model.debug.toDebugString
+import io.legado.app.model.js.WebViewJsEngine
+import io.legado.app.model.js.WebViewJsFallback
+import io.legado.app.model.js.WebViewJsResult
 import io.legado.app.model.webBook.WebBook
 import io.legado.app.utils.GSON
 import io.legado.app.utils.GSONStrict
@@ -1107,20 +1111,30 @@ class AnalyzeRule(
                 currentRuleTypeThreadLocal.set(previousRuleType)
             }
         } catch (e: Exception) {
+            // Rhino 是 ES5 且没有 DOM：脚本一碰 document/window/fetch 就整条失败。
+            // 只有「缺浏览器环境」这一类错才把同一条规则交给 WebView 的 V8 再跑一次；
+            // 语法错、数组越界、自定义变量未定义一律原样抛出，不拿换引擎掩盖规则自身的 bug。
+            val salvaged = evalJsOnWebView(jsStr, result, e)
             if (isLoggingEnabled) {
                 val duration = System.currentTimeMillis() - startTime
                 FlowLogRecorder.logJsContext(
                     source = source,
                     jsCode = jsStr,
                     context = jsContext!!,
-                    result = null,
+                    result = if (salvaged is WebViewJsResult.Value) {
+                        salvaged.value.toDebugString(200)
+                    } else {
+                        null
+                    },
                     duration = duration,
-                    error = e,
+                    // 降级成功就不是错误了：日志里记 V8 救回来的结果，不记那条被救回来的 Rhino 异常
+                    error = if (salvaged is WebViewJsResult.Value) null else e,
                     book = book as? Book,
                     bookChapter = chapter,
                     bookSource = source as? BookSource
                 )
             }
+            if (salvaged is WebViewJsResult.Value) return salvaged.value
             throw e
         }
         
@@ -1155,6 +1169,134 @@ class AnalyzeRule(
         return jsResult
     }
     
+    /**
+     * 「脚本需要浏览器环境」时的一次性逃生：把同一条规则交给 WebView 的 V8 再跑一次。
+     *
+     * 返回 `null` 表示**这次没有降级**（不该降级 / 当前线程不合适 / 降级也失败了），调用方
+     * 继续抛原来那个 Rhino 的错；返回 [WebViewJsResult.Value] 才算救回来。
+     *
+     * ### 为什么必须有这条判定
+     *
+     * 降级不免费（首次要建 WebView，之后每条规则多一次排队 + IPC），而且换引擎不该掩盖写错的
+     * 规则。判定收在 [WebViewJsFallback] 里（纯 JVM 可测）：只有「缺 document/window/fetch 这类
+     * 浏览器全局」才降级。
+     *
+     * ### 线程模型：主线程直接放弃，不做 `runBlocking` 桥
+     *
+     * [evalJS] 是同步函数，而 [WebViewJsEngine.eval] 是 suspend 的（WebView 只能在主线程跑），
+     * 唯一的桥是 `runBlocking`。它在**主线程**上必然死锁：`runBlocking` 阻塞主线程等结果，而
+     * WebView 求值要靠 `withContext(Dispatchers.Main)` 回到同一条主线程才动得起来。
+     *
+     * 另一条路（把求值搬到专用单线程 + `CountDownLatch`）虽然不互等，但仍会让主线程**同步阻塞**
+     * 一次最长 5s 的 WebView 求值 —— 那是必然的 ANR，代价比「这次不降级」高得多。所以这里与
+     * [getWebJsResult] 的既有约定保持一致：**主线程不跑 WebView**，把它当成"这次救不了"。
+     * 规则链（搜索/发现/目录/正文）本来就在 IO 协程里求值；真正被挡住的只有强气泡渲染这类
+     * 主线程上的 JS 规则。
+     */
+    private fun evalJsOnWebView(jsStr: String, result: Any?, cause: Throwable): WebViewJsResult? {
+        if (!WebViewJsFallback.shouldFallback(cause)) return null
+        if (isMainThread) {
+            // 这条原因对所有规则都一样，只记一次，别把日志刷满
+            if (!webViewFallbackMainThreadLogged) {
+                webViewFallbackMainThreadLogged = true
+                AppLog.put("JS 规则需要浏览器环境，但当前在主线程求值，已跳过 V8 降级：${jsStr.take(80)}")
+            }
+            return null
+        }
+        if (!WebViewJsEngine.isAvailable()) {
+            if (!webViewFallbackUnavailableLogged) {
+                webViewFallbackUnavailableLogged = true
+                AppLog.put("JS 规则需要浏览器环境，但 V8 逃生通道不可用（未绑定 Context 或无 WebView）：${jsStr.take(80)}")
+            }
+            return null
+        }
+        val htmlForDocument = (result as? String)?.takeIf { it.contains('<') }
+        if (htmlForDocument != null && htmlForDocument.length > WEBVIEW_JS_MAX_HTML_CHARS) {
+            // document.write 要把整段 HTML 经一次 IPC 塞进 WebView，正文级超大内容先放弃降级
+            AppLog.put(
+                "JS 规则跳过 V8 降级：文档 ${htmlForDocument.length} 字符超过通道上限，" +
+                    jsStr.take(80)
+            )
+            return null
+        }
+        val outcome = runBlocking {
+            WebViewJsEngine.eval(
+                script = jsStr,
+                bindingsJson = buildWebViewJsBindings(result),
+                htmlForDocument = htmlForDocument,
+                timeoutMs = WEBVIEW_JS_TIMEOUT_MS,
+            )
+        }
+        return when (outcome) {
+            is WebViewJsResult.Value -> {
+                // 阅读引擎的日志用户能看到：救回来这件事必须留痕，否则用户只会觉得"怎么又能跑了"
+                AppLog.put("JS 规则降级到 V8：${jsStr.take(80)}")
+                outcome
+            }
+            // 降级也没成：抛原来那个错。V8 的错信息量不如 Rhino 的 EcmaError，但要留一条日志
+            // 说明确实试过降级，方便用户报障时贴上来。
+            is WebViewJsResult.Failure -> {
+                AppLog.put("JS 规则降级到 V8 失败：${outcome.message}")
+                null
+            }
+        }
+    }
+
+    /**
+     * 降级时交给 V8 的绑定：**只给纯数据**。
+     *
+     * 刻意**不给** `java` / `cookie` / `cache` / `source`：那些是 Rhino 侧的宿主对象，V8 里没有
+     * 对应实现，拿不到就让脚本自己失败 —— 逃生通道的边界是「只救纯 JS」，不假装支持。
+     * `book` / `chapter` 也只给几个标量字段，不塞整个实体：JSON 化会很大，且带着一堆规则用不到的列。
+     *
+     * 值一律是 **JSON 文本**（[WebViewJsEngine] 的契约），由 V8 侧 `JSON.parse` 成真对象。
+     */
+    private fun buildWebViewJsBindings(result: Any?): Map<String, String?> {
+        val bindings = LinkedHashMap<String, String?>(8)
+        bindings["result"] = when (result) {
+            null -> "null"
+            is String -> GSON.toJson(result)
+            is Char -> GSON.toJson(result.toString())
+            is Boolean -> result.toString()
+            is Number -> numberJson(result)
+            // 集合/Map 还能当纯数据过桥；Rhino 的 NativeObject 这类宿主对象没有桥，按 null 处理
+            is Map<*, *> -> jsonOf(result)
+            is Collection<*> -> jsonOf(result)
+            is Array<*> -> jsonOf(result)
+            else -> "null"
+        }
+        bindings["baseUrl"] = jsonOrNull(baseUrl)
+        // 正文原文：只在还是字符串时给（节点形态的 content 没有桥），且不塞超大内容
+        bindings["src"] = (content as? String)
+            ?.takeIf { it.length <= WEBVIEW_JS_MAX_SRC_CHARS }
+            ?.let { jsonOf(it) } ?: "null"
+        bindings["title"] = jsonOrNull(chapter?.title)
+        bindings["nextChapterUrl"] = jsonOrNull(nextChapterUrl)
+        bindings["fromBookInfo"] = isFromBookInfo.toString()
+        bindings["book"] = book?.let {
+            jsonOf(mapOf("name" to it.name, "author" to it.author, "bookUrl" to it.bookUrl))
+        } ?: "null"
+        bindings["chapter"] = chapter?.let {
+            jsonOf(mapOf("title" to it.title, "url" to it.url, "index" to it.index))
+        } ?: "null"
+        return bindings
+    }
+
+    private fun jsonOrNull(value: String?): String = value?.let { jsonOf(it) } ?: "null"
+
+    /** `NaN` / `Infinity` 不是合法 JSON 字面量（也不接受 `JSON.parse`），统一落成 null。 */
+    private fun numberJson(value: Number): String {
+        val double = value.toDouble()
+        return if (double.isNaN() || double.isInfinite()) "null" else value.toString()
+    }
+
+    /**
+     * 任意值 → JSON 文本。JSON 化失败（自引用、宿主对象）时落成 `null`，
+     * 不因为一个绑定的形状把整次降级拼坏。
+     */
+    private fun jsonOf(value: Any): String =
+        runCatching { GSON.toJson(value) }.getOrNull() ?: "null"
+
     private fun buildJsExecutionContext(result: Any?): io.legado.app.model.debug.JsExecutionContext {
         return io.legado.app.model.debug.JsExecutionContext(
             result = result.toDebugString(200),
@@ -1282,6 +1424,23 @@ class AnalyzeRule(
         private val evalPattern =
             Pattern.compile("@get:\\{[^}]+?\\}|\\{\\{[\\w\\W]*?\\}\\}", Pattern.CASE_INSENSITIVE)
         private val regexPattern = Pattern.compile("\\$\\d{1,2}")
+
+        /** V8 逃生通道单次求值上限（含首次建 WebView），与 XBS 逃生通道保持一致。 */
+        private const val WEBVIEW_JS_TIMEOUT_MS = 5000L
+
+        /** `document.write` 要经一次 IPC 送进 WebView；正文超过这个量级先放弃降级。 */
+        private const val WEBVIEW_JS_MAX_HTML_CHARS = 200_000
+
+        /** `src` 绑定（正文原文）同理：别把超大内容拼进脚本源码。 */
+        private const val WEBVIEW_JS_MAX_SRC_CHARS = 200_000
+
+        /** 上面两条"降级不成立"的日志只记一次：同一条原因刷满日志面板没有信息量。 */
+        @Volatile
+        private var webViewFallbackMainThreadLogged = false
+
+        @Volatile
+        private var webViewFallbackUnavailableLogged = false
+
         /** 跨线程传递当前规则类型标识，供 JsExtensions.toast 提取规则来源显示。
          *  ThreadLocal 方案：rhinoContextOrNull 在 Context.enter() 前为 null，无法直接写入。 */
         val currentRuleTypeThreadLocal = ThreadLocal<String?>()
