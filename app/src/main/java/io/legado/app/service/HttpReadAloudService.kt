@@ -204,6 +204,7 @@ class HttpReadAloudService : BaseReadAloudService(),
                     val fileName = md5SpeakFileName(text)
                     val loadError = loadSegment(httpTts, fileName, text)
                     if (loadError != null) {
+                        AppLog.put("朗读音频加载失败，暂停朗读\n${loadError.localizedMessage}", loadError)
                         pauseReadAloud()
                         return@execute
                     }
@@ -281,6 +282,8 @@ class HttpReadAloudService : BaseReadAloudService(),
                 continue
             }
             try {
+                // 抢到占位后再查一次：上一轮可能刚好在「入口查缓存」和「占位」之间写完
+                if (hasSpeakFile(fileName)) return
                 val inputStream = getSpeakStream(httpTts, speakText, counter)
                 if (inputStream != null) {
                     writeSpeakFile(fileName, inputStream)
@@ -289,9 +292,10 @@ class HttpReadAloudService : BaseReadAloudService(),
                 }
                 return
             } finally {
-                // 成功、失败、被取消都要放掉这一格，并叫醒等待者
+                // 成功、失败、被取消都要放掉这一格，并叫醒等待者；
+                // 这里的 IO 用 runCatching 兜住——叫不醒等待者就等于把另一条协程挂死
                 inFlightSegments.remove(fileName, mine)
-                mine.complete(hasSpeakFile(fileName))
+                mine.complete(runCatching { hasSpeakFile(fileName) }.getOrDefault(false))
             }
         }
     }
@@ -300,7 +304,8 @@ class HttpReadAloudService : BaseReadAloudService(),
      * 顺序下载器按段加载音频，单次请求封顶 [SEGMENT_LOAD_TIMEOUT_MS]。
      *
      * 服务商的连接会「假死」：TCP 没断、数据不来，`AnalyzeUrl` 那边是 300s 读超时，
-     * 意味着播放器要干等五分钟。这里把单段请求封顶，超时就换一条新连接重试；
+     * 意味着播放器要干等五分钟。这里把单段「等响应」封顶（拿到响应头之后的阻塞读盘打断不了），
+     * 超时就换一条新连接重试；
      * 重试前 [ensureSpeakFile] 会先查缓存——80% 预取可能已经用另一条连接把这一段写好了，
      * 那样第二次进来就直接命中，不再请求。
      *
@@ -886,14 +891,19 @@ private class SpeakErrorCounter {
 
 private const val TTS_ERROR_BODY_MAX_LENGTH = 200
 
-/** 预取的等待上限（毫秒）：只等两成播放时间量级，超时就让顺序下载按原路加载 */
-private const val PREFETCH_TIMEOUT_MS = 20_000L
+/**
+ * 单段音频请求的封顶时间（毫秒）。
+ *
+ * 取 60s 是折中：慢服务的语音克隆合成 30~50s 是正常的，卡太短会把「能听但慢」打成「暂停朗读」；
+ * 而原来 `AnalyzeUrl` 的 300s 读超时意味着一条假死连接能让播放器干等五分钟。
+ */
+private const val SEGMENT_LOAD_TIMEOUT_MS = 60_000L
 
-/** 单段音频请求的封顶时间（毫秒）：超时说明服务商连接假死，换一条新连接重试 */
-private const val SEGMENT_LOAD_TIMEOUT_MS = 25_000L
+/** 预取与单段同一量级：给得比单段短就会让慢服务商的预取「必然超时、白花一次请求」 */
+private const val PREFETCH_TIMEOUT_MS = SEGMENT_LOAD_TIMEOUT_MS
 
-/** 单段最多试几次：三次封顶后交给上层暂停朗读，避免一条死连接把播放拖到 300s 读超时 */
-private const val SEGMENT_LOAD_MAX_ATTEMPTS = 3
+/** 单段最多试几次：两次封顶后交给上层暂停朗读（预取一次 + 下载两次，单段最多三次请求） */
+private const val SEGMENT_LOAD_MAX_ATTEMPTS = 2
 
 /** 逐字高亮刷新间隔（毫秒）：≤200ms 节流，既不每帧刷新，也不至于肉眼可见地落后 */
 private const val CHAR_HIGHLIGHT_REFRESH_MS = 150L
