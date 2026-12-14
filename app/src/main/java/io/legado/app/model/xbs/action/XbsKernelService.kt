@@ -159,6 +159,10 @@ class XbsKernelService(
             queryInfoJson = queryInfoOf(inputUrl),
             responseUrl = inputUrl,
             bookJson = bookJsonOf(book),
+            // 第 3 参 `result` 是 `requestInfo` 脚本的「上游地址」：番茄详情页直接
+            // `'…?book_id=' + result` 拼 URL（`queryInfo` 它不看）。不传就是空 id，
+            // 接口返回 92 字节的错误 JSON —— 详情与后续目录全空。
+            result = inputUrl,
         )
         return try {
             val fetched = fetchDocument(section, params, report, STAGE_DETAIL)
@@ -237,6 +241,8 @@ class XbsKernelService(
                         },
                         responseUrl = currentUrl,
                         bookJson = bookJsonOf(book),
+                        // 与详情同理：目录的 `requestInfo` 常写 `'?bookId=' + result`。
+                        result = currentUrl,
                     )
                     val fetched = try {
                         fetchDocument(section, params, report, "$STAGE_TOC:$page")
@@ -327,6 +333,8 @@ class XbsKernelService(
                 responseUrl = next,
                 bookJson = bookJsonOf(book),
                 chapterVariablesJson = chapterVariablesOf(chapterVariables),
+                // 正文的 `requestInfo` 写 `'?itemId=' + result` 的源同样只认这一条。
+                result = next,
             )
             val fetched = try {
                 fetchDocument(section, params, report, "$STAGE_CONTENT:$page")
