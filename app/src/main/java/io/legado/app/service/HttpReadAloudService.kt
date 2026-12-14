@@ -40,7 +40,6 @@ import io.legado.app.model.ReadAloud
 import io.legado.app.model.ReadBook
 import io.legado.app.model.analyzeRule.AnalyzeUrl
 import io.legado.app.model.tts.ReadAloudHighlight
-import io.legado.app.model.tts.TtsAudioPrefetch
 import io.legado.app.model.tts.TtsCharProgress
 import io.legado.app.ui.book.read.page.entities.TextChapter
 import io.legado.app.utils.FileUtils
@@ -51,10 +50,8 @@ import io.legado.app.utils.printOnDebug
 import io.legado.app.utils.servicePendingIntent
 import io.legado.app.utils.toastOnUi
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers.Main
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -64,8 +61,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withTimeout
-import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Response
 import org.htmlunit.corejs.javascript.WrappedException
 import splitties.init.appCtx
@@ -75,7 +70,6 @@ import java.io.InputStream
 import java.io.SequenceInputStream
 import java.net.ConnectException
 import java.net.SocketTimeoutException
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 在线朗读
@@ -106,33 +100,9 @@ class HttpReadAloudService : BaseReadAloudService(),
     private var speechRate: Int = AppConfig.speechRatePlay + 5
     private var downloadTask: Coroutine<*>? = null
     private var playIndexJob: Job? = null
+    private var downloadErrorNo: Int = 0
     private var playErrorNo = 0
     private val downloadTaskActiveLock = Mutex()
-
-    /**
-     * 顺序下载器的连续错误计数。
-     *
-     * 预取用的是另一份（[prefetchErrorCounter]）：预取是「提前优化」，它撞上超时风暴
-     * 不该把正片的错误预算提前用光——否则一次预取失败会让下一次正常报错就触发「连续5次错误，暂停朗读」。
-     */
-    private val speakErrorCounter = SpeakErrorCounter()
-    private val prefetchErrorCounter = SpeakErrorCounter()
-
-    /** 80% 预取下一段音频的触发判定（T12 边下边播） */
-    private val audioPrefetch = TtsAudioPrefetch()
-    private var prefetchJob: Coroutine<*>? = null
-
-    /**
-     * 正在请求中的段：`fileName` → 完成信号。
-     *
-     * 顺序下载器与 80% 预取是两条独立协程，同一段可能被同时盯上；
-     * 谁先占住这一格谁发请求，另一条等信号而不是再发一遍——
-     * 对按次计费的服务商，重复请求就是重复扣费。
-     */
-    private val inFlightSegments = ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
-
-    /** 无声音频占位的写盘串行化：两条路径同时判到「文本为空」时不能同写一个 tmp */
-    private val silentSoundLock = Mutex()
 
     override fun onCreate() {
         super.onCreate()
@@ -142,7 +112,6 @@ class HttpReadAloudService : BaseReadAloudService(),
     override fun onDestroy() {
         super.onDestroy()
         downloadTask?.cancel()
-        prefetchJob?.cancel()
         exoPlayer.release()
         cache.release()
         Coroutine.async {
@@ -154,8 +123,6 @@ class HttpReadAloudService : BaseReadAloudService(),
         pageChanged = false
         exoPlayer.stop()
         if (!requestFocus()) return
-        prefetchJob?.cancel()
-        audioPrefetch.reset()
         if (contentList.isEmpty()) {
             AppLog.putDebug("朗读列表为空")
             ReadBook.readAloud()
@@ -172,7 +139,6 @@ class HttpReadAloudService : BaseReadAloudService(),
     override fun playStop() {
         exoPlayer.stop()
         playIndexJob?.cancel()
-        prefetchJob?.cancel()
     }
 
     private fun updateNextPos() {
@@ -202,11 +168,25 @@ class HttpReadAloudService : BaseReadAloudService(),
                         text = text.substring(paragraphStartPos)
                     }
                     val fileName = md5SpeakFileName(text)
-                    val loadError = loadSegment(httpTts, fileName, text)
-                    if (loadError != null) {
-                        AppLog.put("朗读音频加载失败，暂停朗读\n${loadError.localizedMessage}", loadError)
-                        pauseReadAloud()
-                        return@execute
+                    val speakText = text.replace(AppPattern.notReadAloudRegex, "")
+                    if (speakText.isEmpty()) {
+                        AppLog.put("阅读段落内容为空，使用无声音频代替。\n朗读文本：$text")
+                        createSilentSound(fileName)
+                    } else if (!hasSpeakFile(fileName)) {
+                        runCatching {
+                            val inputStream = getSpeakStream(httpTts, speakText)
+                            if (inputStream != null) {
+                                createSpeakFile(fileName, inputStream)
+                            } else {
+                                createSilentSound(fileName)
+                            }
+                        }.onFailure {
+                            when (it) {
+                                is CancellationException -> Unit
+                                else -> pauseReadAloud()
+                            }
+                            return@execute
+                        }
                     }
                     val file = getSpeakFileAsMd5(fileName)
                     val mediaItem = MediaItem.fromUri(Uri.fromFile(file))
@@ -231,171 +211,18 @@ class HttpReadAloudService : BaseReadAloudService(),
         contentList.forEach { content ->
             currentCoroutineContext().ensureActive()
             val fileName = md5SpeakFileName(content, textChapter)
-            // 下一章属于「预读」，失败不影响当前章播放（正文加载时还会再走一遍）
-            runCatching {
-                ensureSpeakFile(httpTts, fileName, content)
-            }
-        }
-    }
-
-    /**
-     * 确保某段文本的音频已落盘（T12 抽出的公共入口）。
-     *
-     * 网络请求不持任何锁：顺序下载器与 80% 预取是两条独立协程，各自合成不同的段才能真正并行。
-     * 同一段用 [inFlightSegments] 去重：先占位的那条发请求，后到的那条等结果，
-     * 既不会重复扣费，也不会出现「没写文件却算成功」把播放器指向空文件。
-     *
-     * 已在缓存里、或文本过滤后为空（用无声音频占位）都直接返回。
-     *
-     * @param counter 连续错误计数（顺序下载与预取各传各的）
-     * @throws Exception 合成或写盘失败时原样抛出：顺序下载据此暂停朗读，预取据此标记失败
-     *                   并回退到顺序加载
-     */
-    private suspend fun ensureSpeakFile(
-        httpTts: HttpTTS,
-        fileName: String,
-        text: String,
-        counter: SpeakErrorCounter = speakErrorCounter,
-    ) {
-        if (hasSpeakFile(fileName)) return
-        val speakText = text.replace(AppPattern.notReadAloudRegex, "")
-        if (speakText.isEmpty()) {
-            AppLog.put("阅读段落内容为空，使用无声音频代替。\n朗读文本：${text.take(30)}")
-            silentSoundLock.withLock {
-                if (!hasSpeakFile(fileName)) createSilentSound(fileName)
-            }
-            return
-        }
-        // 等过别人一次还是没落盘，就自己再试一轮；两轮都不成说明真失败了
-        var waitedForOther = false
-        while (true) {
-            val mine = CompletableDeferred<Boolean>()
-            val other = inFlightSegments.putIfAbsent(fileName, mine)
-            if (other != null) {
-                // 另一条路径正在请求同一段：等它的结果，不重复请求
-                other.await()
-                if (hasSpeakFile(fileName)) return
-                if (waitedForOther) {
-                    throw NoStackTraceException("朗读音频合成失败，另一条请求也没能落盘")
-                }
-                waitedForOther = true
-                continue
-            }
-            try {
-                // 抢到占位后再查一次：上一轮可能刚好在「入口查缓存」和「占位」之间写完
-                if (hasSpeakFile(fileName)) return
-                val inputStream = getSpeakStream(httpTts, speakText, counter)
-                if (inputStream != null) {
-                    writeSpeakFile(fileName, inputStream)
-                } else {
-                    createSilentSound(fileName)
-                }
-                return
-            } finally {
-                // 成功、失败、被取消都要放掉这一格，并叫醒等待者；
-                // 这里的 IO 用 runCatching 兜住——叫不醒等待者就等于把另一条协程挂死
-                inFlightSegments.remove(fileName, mine)
-                mine.complete(runCatching { hasSpeakFile(fileName) }.getOrDefault(false))
-            }
-        }
-    }
-
-    /**
-     * 顺序下载器按段加载音频，单次请求封顶 [SEGMENT_LOAD_TIMEOUT_MS]。
-     *
-     * 服务商的连接会「假死」：TCP 没断、数据不来，`AnalyzeUrl` 那边是 300s 读超时，
-     * 意味着播放器要干等五分钟。这里把单段「等响应」封顶（拿到响应头之后的阻塞读盘打断不了），
-     * 超时就换一条新连接重试；
-     * 重试前 [ensureSpeakFile] 会先查缓存——80% 预取可能已经用另一条连接把这一段写好了，
-     * 那样第二次进来就直接命中，不再请求。
-     *
-     * @return 失败原因；null 表示这一段已经就绪
-     */
-    private suspend fun loadSegment(
-        httpTts: HttpTTS,
-        fileName: String,
-        text: String
-    ): Throwable? {
-        var attempt = 0
-        while (true) {
-            attempt++
-            try {
-                val done = withTimeoutOrNull(SEGMENT_LOAD_TIMEOUT_MS) {
-                    ensureSpeakFile(httpTts, fileName, text)
-                    true
-                }
-                if (done == true) return null
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                return e
-            }
-            if (attempt >= SEGMENT_LOAD_MAX_ATTEMPTS) {
-                return NoStackTraceException(
-                    "朗读音频 ${SEGMENT_LOAD_TIMEOUT_MS / 1000} 秒未返回，已重试 ${attempt - 1} 次"
-                )
-            }
-            AppLog.put(
-                "朗读音频 ${SEGMENT_LOAD_TIMEOUT_MS / 1000} 秒未返回，换新连接重试（第 $attempt 次）"
-            )
-        }
-    }
-
-    /**
-     * 当前段播到八成时，提前为下一段请求一次音频（T12 边下边播）。
-     *
-     * 注意分工：顺序下载器一旦跑在播放前面就没活可干，所以这里主要覆盖两种情况——
-     * 下载器落后还没轮到下一段；或者它的请求已经假死，[loadSegment] 超时重试时正好命中这里
-     * 用另一条连接写好的文件。下载器同时在合成下一段也不会重复扣费：
-     * 两条路径在 [ensureSpeakFile] 里靠 [inFlightSegments] 串行成一次请求。
-     *
-     * - 只对「落盘播放」模式生效：流式模式本身就是按播放顺序边下边播，再预取是重复请求；
-     * - 预取失败只记日志并标记该段，不打断朗读——顺序下载器随后仍会加载它（回退顺序加载）；
-     * - 触发判定与去重都交给 [TtsAudioPrefetch]，本方法只负责发请求。
-     */
-    private fun maybePrefetchNextAudio() {
-        if (AppConfig.streamReadAloudAudio) return
-        if (contentList.isEmpty()) return
-        val lastIndex = contentList.lastIndex
-        if (!audioPrefetch.shouldPrefetch(
-                nowSpeak,
-                exoPlayer.currentPosition,
-                exoPlayer.duration,
-                lastIndex
-            )
-        ) {
-            return
-        }
-        val targetIndex = nowSpeak + 1
-        val httpTts = ReadAloud.httpTTS ?: return
-        val text = contentList[targetIndex]
-        val fileName = md5SpeakFileName(text)
-        // 到这一步才消费「本段已预取」的标记：前面的提前返回都不该锁死这一段
-        audioPrefetch.markTriggered(nowSpeak)
-        prefetchJob?.cancel()
-        prefetchJob = execute {
-            runCatching {
-                // 预取是提前优化，不等满 300s 的读超时：拿不到就让顺序下载按原路走
-                withTimeout(PREFETCH_TIMEOUT_MS) {
-                    ensureSpeakFile(
-                        httpTts,
-                        fileName,
-                        text,
-                        counter = prefetchErrorCounter
-                    )
-                }
-            }.onFailure { throwable ->
-                if (throwable is TimeoutCancellationException) {
-                    if (isActive) {
-                        AppLog.put("朗读预取超过 ${PREFETCH_TIMEOUT_MS / 1000}s 没返回，改由顺序下载补上")
+            val speakText = content.replace(AppPattern.notReadAloudRegex, "")
+            if (speakText.isEmpty()) {
+                createSilentSound(fileName)
+            } else if (!hasSpeakFile(fileName)) {
+                runCatching {
+                    val inputStream = getSpeakStream(httpTts, speakText)
+                    if (inputStream != null) {
+                        createSpeakFile(fileName, inputStream)
+                    } else {
+                        createSilentSound(fileName)
                     }
-                    return@onFailure
                 }
-                if (throwable is CancellationException) return@onFailure
-                // 已被新一轮朗读取消的预取不写回状态，避免把新章同下标误标成失败
-                if (!isActive) return@onFailure
-                audioPrefetch.markFailed(targetIndex)
-                AppLog.put("朗读预取失败，改由顺序下载补上\n${throwable.localizedMessage}")
             }
         }
     }
@@ -471,7 +298,7 @@ class HttpReadAloudService : BaseReadAloudService(),
                 } else {
                     kotlin.runCatching {
                         runBlocking(lifecycleScope.coroutineContext[Job]!!) {
-                            getSpeakStream(httpTts, speakText, speakErrorCounter)
+                            getSpeakStream(httpTts, speakText)
                         }
                     }.onFailure {
                         when (it) {
@@ -505,16 +332,9 @@ class HttpReadAloudService : BaseReadAloudService(),
             .createMediaSource(MediaItem.fromUri(fileName))
     }
 
-    /**
-     * 请求一段文本对应的音频流。
-     *
-     * @param counter 连续错误计数。顺序下载与 80% 预取各传各的计数器，互不消耗对方的错误预算
-     * @return 音频流；服务商不返回音频且未到失败上限时返回 null（调用方用无声音频占位）
-     */
     private suspend fun getSpeakStream(
         httpTts: HttpTTS,
-        speakText: String,
-        counter: SpeakErrorCounter
+        speakText: String
     ): InputStream? {
         while (true) {
             try {
@@ -570,7 +390,7 @@ class HttpReadAloudService : BaseReadAloudService(),
                         decode = httpTts.audioDecode
                     )
                     currentCoroutineContext().ensureActive()
-                    counter.value = 0
+                    downloadErrorNo = 0
                     return ByteArrayInputStream(audioBytes)
                 }
                 if (!audioPath.isNullOrBlank()) {
@@ -578,7 +398,7 @@ class HttpReadAloudService : BaseReadAloudService(),
                     // 只看开头一小段判断是不是 JSON，避免把整段 mp3 读进内存
                     val stream = sniffJsonAudio(response.body.byteStream(), audioPath, httpTts.audioDecode)
                     currentCoroutineContext().ensureActive()
-                    counter.value = 0
+                    downloadErrorNo = 0
                     return stream
                 }
                 if (responseContentType != null && ct?.isNotBlank() == true) {
@@ -590,7 +410,7 @@ class HttpReadAloudService : BaseReadAloudService(),
                 }
                 currentCoroutineContext().ensureActive()
                 response.body.byteStream().let { stream ->
-                    counter.value = 0
+                    downloadErrorNo = 0
                     return stream
                 }
             } catch (e: Exception) {
@@ -603,8 +423,8 @@ class HttpReadAloudService : BaseReadAloudService(),
                     }
 
                     is SocketTimeoutException, is ConnectException -> {
-                        counter.value++
-                        if (counter.value > 5) {
+                        downloadErrorNo++
+                        if (downloadErrorNo > 5) {
                             val msg = "tts超时或连接错误超过5次\n${e.localizedMessage}"
                             AppLog.put(msg, e, true)
                             throw e
@@ -612,16 +432,16 @@ class HttpReadAloudService : BaseReadAloudService(),
                     }
 
                     else -> {
-                        counter.value++
+                        downloadErrorNo++
                         val msg = "tts下载错误\n${e.localizedMessage}"
                         AppLog.put(msg, e)
                         e.printOnDebug()
-                        if (counter.value > 5) {
+                        if (downloadErrorNo > 5) {
                             val msg1 = "TTS服务器连续5次错误，已暂停阅读。"
                             AppLog.put(msg1, e, true)
                             throw e
                         } else {
-                            AppLog.put("TTS下载音频出错，使用无声音频代替。\n朗读文本：${speakText.take(30)}")
+                            AppLog.put("TTS下载音频出错，使用无声音频代替。\n朗读文本：$speakText")
                             break
                         }
                     }
@@ -637,43 +457,27 @@ class HttpReadAloudService : BaseReadAloudService(),
     }
 
     private fun createSilentSound(fileName: String) {
-        // 和真音频走同一条写盘路径（tmp + 原子改名），避免半截占位文件被当成已合成
-        writeSpeakFile(fileName, resources.openRawResource(R.raw.silent_sound))
+        val file = createSpeakFile(fileName)
+        file.writeBytes(resources.openRawResource(R.raw.silent_sound).readBytes())
     }
 
     private fun hasSpeakFile(name: String): Boolean {
-        val file = File("${ttsFolderPath}$name.mp3")
-        // 0 字节是旧版本写盘被打断留下的残渣，不能当成「已合成」，否则永远补不回来
-        return file.exists() && file.length() > 0L
+        return FileUtils.exist("${ttsFolderPath}$name.mp3")
     }
 
     private fun getSpeakFileAsMd5(name: String): File {
         return File("${ttsFolderPath}$name.mp3")
     }
 
-    /**
-     * 把音频流写成段落文件。
-     *
-     * 先写 `*.tmp` 再改名：请求被取消、断流或写盘出错时只会留下临时文件，不会留下
-     * 0 字节/半截的 `*.mp3`。后者会被 [hasSpeakFile] 当成「已就绪」，顺序下载不再补，
-     * 播放器直接拿到坏音频——「预取失败回退顺序加载」就变成了假承诺。
-     */
-    private fun writeSpeakFile(name: String, inputStream: InputStream) {
-        val target = File("${ttsFolderPath}$name.mp3")
-        val temp = FileUtils.createFileIfNotExist("${ttsFolderPath}$name.mp3.tmp")
-        try {
-            temp.outputStream().use { out ->
-                inputStream.use {
-                    it.copyTo(out)
-                }
+    private fun createSpeakFile(name: String): File {
+        return FileUtils.createFileIfNotExist("${ttsFolderPath}$name.mp3")
+    }
+
+    private fun createSpeakFile(name: String, inputStream: InputStream) {
+        FileUtils.createFileIfNotExist("${ttsFolderPath}$name.mp3").outputStream().use { out ->
+            inputStream.use {
+                it.copyTo(out)
             }
-            if (!temp.renameTo(target)) {
-                temp.delete()
-                throw NoStackTraceException("朗读音频写盘失败：${target.name}")
-            }
-        } catch (e: Throwable) {
-            temp.delete()
-            throw e
         }
     }
 
@@ -684,12 +488,9 @@ class HttpReadAloudService : BaseReadAloudService(),
         val titleMd5 = MD5Utils.md5Encode16(textChapter?.title ?: "")
         FileUtils.listDirsAndFiles(ttsFolderPath)?.forEach {
             val isSilentSound = it.length() == 2160L
-            // 上次进程被杀留下的半成品（写盘用 tmp 再改名）没必要留到下次
-            val isTempFile = it.name.endsWith(".tmp")
-            if (isTempFile
-                || isSilentSound
-                || (!it.name.startsWith(titleMd5)
+            if ((!it.name.startsWith(titleMd5)
                         && System.currentTimeMillis() - it.lastModified() > 600000)
+                || isSilentSound
             ) {
                 FileUtils.delete(it.absolutePath)
             }
@@ -701,9 +502,6 @@ class HttpReadAloudService : BaseReadAloudService(),
         super.pauseReadAloud(abandonFocus)
         kotlin.runCatching {
             playIndexJob?.cancel()
-            // 暂停后不再需要提前合成：既省服务商计费，也避免回来时文件已被删
-            prefetchJob?.cancel()
-            audioPrefetch.reset()
             exoPlayer.pause()
         }
     }
@@ -743,8 +541,6 @@ class HttpReadAloudService : BaseReadAloudService(),
                 if (pause) continue
                 val duration = exoPlayer.duration
                 if (duration <= 0) continue
-                // 边下边播：播到八成就把下一段的合成请求发出去
-                maybePrefetchNextAudio()
                 val paragraph = contentList.getOrNull(nowSpeak) ?: continue
                 val speakOffset = paragraphStartPos.coerceIn(0, paragraph.length)
                 // 音频是按「段内起点之后的文本」合成的，进度要按同一份文本折算才对得上
@@ -777,11 +573,8 @@ class HttpReadAloudService : BaseReadAloudService(),
      */
     override fun upSpeechRate(reset: Boolean) {
         downloadTask?.cancel()
-        prefetchJob?.cancel()
         exoPlayer.stop()
         speechRate = AppConfig.speechRatePlay + 5
-        // 变速后音频文件名里的 speed 变了，全部要重新合成
-        audioPrefetch.reset()
         if (AppConfig.streamReadAloudAudio) {
             downloadAndPlayAudiosStream()
         } else {
@@ -879,31 +672,7 @@ class HttpReadAloudService : BaseReadAloudService(),
 
 }
 
-/**
- * TTS 请求的连续错误计数。
- *
- * 单独成类是为了让顺序下载与 80% 预取各用一份：预取撞上超时风暴不应该把正片的错误预算用光。
- */
-private class SpeakErrorCounter {
-    @Volatile
-    var value: Int = 0
-}
-
 private const val TTS_ERROR_BODY_MAX_LENGTH = 200
-
-/**
- * 单段音频请求的封顶时间（毫秒）。
- *
- * 取 60s 是折中：慢服务的语音克隆合成 30~50s 是正常的，卡太短会把「能听但慢」打成「暂停朗读」；
- * 而原来 `AnalyzeUrl` 的 300s 读超时意味着一条假死连接能让播放器干等五分钟。
- */
-private const val SEGMENT_LOAD_TIMEOUT_MS = 60_000L
-
-/** 预取与单段同一量级：给得比单段短就会让慢服务商的预取「必然超时、白花一次请求」 */
-private const val PREFETCH_TIMEOUT_MS = SEGMENT_LOAD_TIMEOUT_MS
-
-/** 单段最多试几次：两次封顶后交给上层暂停朗读（预取一次 + 下载两次，单段最多三次请求） */
-private const val SEGMENT_LOAD_MAX_ATTEMPTS = 2
 
 /** 逐字高亮刷新间隔（毫秒）：≤200ms 节流，既不每帧刷新，也不至于肉眼可见地落后 */
 private const val CHAR_HIGHLIGHT_REFRESH_MS = 150L
