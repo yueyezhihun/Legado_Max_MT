@@ -83,6 +83,17 @@ data class TextHtmlColumn(
             field = value
         }
 
+    override var isReadAloud: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                if (value) {
+                    textLine.hasReadAloudColumn = true
+                }
+                textLine.invalidate()
+            }
+        }
+
     override fun draw(view: ContentTextView, canvas: Canvas) {
         val textPaint = obtainPaint()
         try {

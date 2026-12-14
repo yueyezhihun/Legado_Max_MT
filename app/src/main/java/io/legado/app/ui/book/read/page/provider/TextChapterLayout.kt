@@ -29,6 +29,7 @@ import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.model.ImageProvider
 import io.legado.app.model.ParagraphBubbleRenderer
 import io.legado.app.model.ReadBook
+import io.legado.app.model.tts.ReadAloudHighlight
 import io.legado.app.ui.book.read.page.entities.TextChapter
 import io.legado.app.ui.book.read.page.entities.TextLine
 import io.legado.app.ui.book.read.page.entities.TextPage
@@ -2054,7 +2055,44 @@ class TextChapterLayout(
                 } ?: 0
                 ) + sbLength
         textLine.pagePosition = sbLength
+        // 章内偏移刚算好就挂朗读底色：这是「重排版后高亮不错位」的唯一重映射点
+        markReadAloudColumns(textLine)
     }
+
+    /**
+     * 排版期把「朗读中·已读」底色直接落到列上（T11）。
+     *
+     * 这里用的是刚由 [calcTextLinePosition] 算出的 [TextLine.chapterPosition]——**章内字符偏移**，
+     * 与行号/页号无关；字体、字号、行距改动触发整章重排时，所有行都会重新走一遍本函数，
+     * 于是偏移自然重新映射到同一段字上。只影响绘制，不改用户 HighlightRule、不写库。
+     */
+    private fun markReadAloudColumns(textLine: TextLine) {
+        val range = ReadAloudHighlight.rangeFor(book.bookUrl, bookChapter.index) ?: return
+        var offset = textLine.chapterPosition
+        for (column in textLine.columns) {
+            val textColumn = column as? TextBaseColumn
+            if (textColumn == null) {
+                // 图片/气泡等非文字列在行文本里占一个占位字符
+                offset += 1
+                continue
+            }
+            val length = textColumn.charData.length
+            val hit = length > 0 && textColumn.charData.isNotBlank() &&
+                offset + length > range.first && offset <= range.last &&
+                textColumn.hasNoUserHighlight()
+            if (hit) {
+                textColumn.isReadAloud = true
+            }
+            offset += length
+        }
+    }
+
+    /**
+     * 用户高亮规则已经给这个字上过样式时不再叠朗读底色：
+     * 临时样式只能补用户没配的那部分，不能覆盖/混淆用户自己的 HighlightRule。
+     */
+    private fun TextBaseColumn.hasNoUserHighlight(): Boolean =
+        textColor == null && bgColor == null && bgImage.isEmpty() && underlineMode == 0
 
     /**
      * 有缩进,两端对齐

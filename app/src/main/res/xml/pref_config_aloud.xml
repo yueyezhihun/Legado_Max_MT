@@ -49,6 +49,13 @@
             app:iconSpaceReserved="false" />
 
         <io.legado.app.lib.prefs.SwitchPreference
+            android:defaultValue="true"
+            android:title="@string/read_aloud_highlight"
+            android:summary="@string/read_aloud_highlight_summary"
+            android:key="readAloudHighlight"
+            app:iconSpaceReserved="false" />
+
+        <io.legado.app.lib.prefs.SwitchPreference
             android:defaultValue="false"
             android:title="@string/read_aloud_floating_ui"
             android:summary="@string/read_aloud_floating_ui_summary"

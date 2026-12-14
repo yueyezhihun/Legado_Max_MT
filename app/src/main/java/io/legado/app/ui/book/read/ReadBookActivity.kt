@@ -69,6 +69,7 @@ import io.legado.app.utils.GSON
 import io.legado.app.utils.fromJsonObject
 import io.legado.app.model.localBook.EpubFile
 import io.legado.app.model.localBook.MobiFile
+import io.legado.app.model.tts.ReadAloudHighlight
 import io.legado.app.receiver.NetworkChangedListener
 import io.legado.app.receiver.TimeBatteryReceiver
 import io.legado.app.service.BaseReadAloudService
@@ -584,6 +585,27 @@ class ReadBookActivity :
             }
             upContent()
         }
+    }
+
+    /**
+     * 把朗读高亮区间同步成当前章的页/列底色标记（T11）。
+     *
+     * 区间只由「书名 + 章序 + 章内字符偏移」构成（[ReadAloudHighlight]），
+     * 所以这里每次调用都重新按当前排版映射，不需要（也不能）缓存行号/页号；
+     * 改字号、改行距、翻页触发重排后，[upContent] 会再次走到本函数完成重映射。
+     *
+     * 放在 [upContent] 里调用而不是 TTS_PROGRESS 的 IO 协程里：页对象由排版/绘制线程管理，
+     * 只在主线程的翻页入口改列标记，避免和排版线程抢同一批 TextPage。
+     *
+     * @return 是否有列标记发生变化（true 才需要额外重绘）
+     */
+    private fun applyReadAloudHighlightRange(): Boolean {
+        val textChapter = ReadBook.curTextChapter ?: return false
+        if (!textChapter.isCompleted) return false
+        val bookUrl = ReadBook.book?.bookUrl ?: return false
+        val range = ReadAloudHighlight.rangeFor(bookUrl, textChapter.chapter.index)
+            ?: return textChapter.clearReadAloudHighlight()
+        return textChapter.applyReadAloudHighlight(range, ReadBook.durPageIndex)
     }
 
     override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {
@@ -1504,6 +1526,11 @@ class ReadBookActivity :
     ) {
         lifecycleScope.launch {
             binding.readView.upContent(relativePosition, resetPageOffset)
+            // 翻页/重排完成后才映射：upContent 会按当前 pageIndex 换掉 cur/prev/next 三个页对象，
+            // 映射必须落在换页之后的页上，否则标记会打在即将被替换的旧页上
+            if (applyReadAloudHighlightRange()) {
+                binding.readView.invalidateReadAloudHighlight()
+            }
             if (relativePosition == 0) {
                 upSeekBarProgress()
             }
@@ -1518,6 +1545,10 @@ class ReadBookActivity :
         success: (() -> Unit)?,
     ) = withContext(Main.immediate) {
         binding.readView.upContent(relativePosition, resetPageOffset)
+        // 与 upContent 同口径：翻页动画/滚动路径也走这里换页，换完页再重映射
+        if (applyReadAloudHighlightRange()) {
+            binding.readView.invalidateReadAloudHighlight()
+        }
         if (relativePosition == 0) {
             upSeekBarProgress()
         }
@@ -2287,6 +2318,11 @@ class ReadBookActivity :
         if (!ReadBook.inBookshelf && !isChangingConfigurations) {
             viewModel.removeFromBookshelf(null)
         }
+        // 退出阅读页且不是配置变更（旋转/深色模式切换）时清掉朗读高亮坐标：
+        // 服务可能还在后台播，但界面已经销毁，下次进来由进度事件重新发布
+        if (!isChangingConfigurations && isCurrentBookReadAloudBook()) {
+            ReadAloudHighlight.clear()
+        }
         if (!BuildConfig.DEBUG) {
             Backup.autoBack(this)
         }
@@ -2331,6 +2367,10 @@ class ReadBookActivity :
                     val page = textChapter.getPageByReadPos(ReadBook.durChapterPos)
                     if (page != null) {
                         page.removePageAloudSpan()
+                        // 暂停/停止后已经没有「正在读」的位置，已读底色也一并清掉；
+                        // 继续朗读时由新的进度重新映射，避免留着上一次的旧底色
+                        textChapter.clearReadAloudHighlight()
+                        readView.invalidateReadAloudHighlight()
                         readView.upContent(resetPageOffset = false)
                     }
                 }
@@ -2344,6 +2384,15 @@ class ReadBookActivity :
                 }
             }
             refreshReadAloudMiniBar()
+        }
+        observeEvent<Int>(EventBus.TTS_HIGHLIGHT) {
+            // 逐字进度（≤150ms 一次）：只改列的绘制标记，绝不触发排版。
+            // 只处理当前在朗读的这本书，避免听 A 书时把标记画到正在看的 B 书上。
+            if (isCurrentBookReadAloudBook() && BaseReadAloudService.isPlay()) {
+                if (applyReadAloudHighlightRange()) {
+                    readView.invalidateReadAloudHighlight()
+                }
+            }
         }
         observeEvent<Boolean>(PreferKey.keepLight) {
             upScreenTimeOut()

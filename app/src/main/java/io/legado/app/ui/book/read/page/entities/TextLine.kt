@@ -66,6 +66,8 @@ data class TextLine(
     val height: Float inline get() = lineBottom - lineTop
     val canvasRecorder = CanvasRecorderFactory.create()
     var searchResultColumnCount = 0
+    /** 本行是否有「朗读已读」底色的列（>0 时绘制层才会去扫列，避免每帧白扫） */
+    var hasReadAloudColumn = false
     var hasAnimatedColumn = false
     var isReadAloud: Boolean = false
         set(value) {
@@ -222,6 +224,7 @@ data class TextLine(
      * 绘制行内文本和列内容，包含搜索高亮、墨水屏下划线、自定义下划线等
      */
     private fun drawTextLine(view: ContentTextView, canvas: Canvas) {
+        drawReadAloudBackgrounds(canvas)
         drawCurrentSearchResultBackgrounds(canvas)
         drawStyledBackgrounds(canvas)
         if (checkFastDraw()) {
@@ -249,6 +252,42 @@ data class TextLine(
         if (!isImage && !isHtml && ReadBook.book?.isImage != true) {
             drawUnderline(canvas, underlineMode)
         }
+    }
+
+    /**
+     * 画「朗读中·已读」底色（T11）。
+     *
+     * 只画打了 [TextBaseColumn.isReadAloud] 的连续列；颜色走
+     * [ReadBookConfig.readAloudHighlightBgColor]，与用户高亮规则的底色互不影响。
+     * 墨水屏维持「朗读下划线」的既有观感，不叠底色。
+     */
+    private fun drawReadAloudBackgrounds(canvas: Canvas) {
+        if (!hasReadAloudColumn || AppConfig.isEInkMode) return
+        var activeStart = -1f
+        var activeEnd = -1f
+        for (column in columns) {
+            val textColumn = column as? TextBaseColumn
+            if (textColumn?.isReadAloud == true) {
+                // 连续命中列合成一个矩形，避免逐列画造成的接缝
+                if (activeStart < 0f) activeStart = textColumn.start
+                activeEnd = textColumn.end
+            } else if (activeStart >= 0f) {
+                drawReadAloudRange(canvas, activeStart, activeEnd)
+                activeStart = -1f
+            }
+        }
+        if (activeStart >= 0f) {
+            drawReadAloudRange(canvas, activeStart, activeEnd)
+        }
+    }
+
+    private fun drawReadAloudRange(canvas: Canvas, startX: Float, endX: Float) {
+        val paint = PaintPool.obtain()
+        paint.set(ChapterProvider.contentPaint)
+        paint.color = ReadBookConfig.readAloudHighlightBgColor
+        paint.style = Paint.Style.FILL
+        canvas.drawRect(startX, bgPaddingTop, endX, height - bgPaddingBottom, paint)
+        PaintPool.recycle(paint)
     }
 
     /**

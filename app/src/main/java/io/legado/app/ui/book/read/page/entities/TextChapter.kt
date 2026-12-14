@@ -301,6 +301,33 @@ data class TextChapter(
         }
     }
 
+    /**
+     * 按章内字符区间给朗读高亮重新上「已读」底色（T11 运行期通道）。
+     *
+     * 只处理 [currentPageIndex] 前后各一页（翻页动画最多同时显示三页），
+     * 其余页只清残留标记，避免每次进度刷新都扫整章。
+     * 区间为 `null` 时等价于清空全章。
+     *
+     * @return 是否有页面的列标记发生变化
+     */
+    fun applyReadAloudHighlight(range: IntRange?, currentPageIndex: Int): Boolean {
+        var changed = false
+        val size = pages.size
+        for (i in 0 until size) {
+            val page = pages[i]
+            val near = range != null && currentPageIndex >= 0 &&
+                i >= currentPageIndex - 1 && i <= currentPageIndex + 1
+            if (!near && !page.hasReadAloudColumn) continue
+            if (page.applyReadAloudHighlight(if (near) range else null)) {
+                changed = true
+            }
+        }
+        return changed
+    }
+
+    /** 清掉全章的朗读「已读」底色（暂停/停止/换书时调用），返回是否有页发生变化。 */
+    fun clearReadAloudHighlight(): Boolean = applyReadAloudHighlight(null, -1)
+
     fun createLayout(scope: CoroutineScope, book: Book, bookContent: BookContent) {
         if (layout != null) {
             throw IllegalStateException("已经排版过了")

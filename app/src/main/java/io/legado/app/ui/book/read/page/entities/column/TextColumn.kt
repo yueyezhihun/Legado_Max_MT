@@ -70,6 +70,17 @@ data class TextColumn(
             field = value
         }
 
+    override var isReadAloud: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                if (value) {
+                    textLine.hasReadAloudColumn = true
+                }
+                textLine.invalidate()
+            }
+        }
+
     override fun draw(view: ContentTextView, canvas: Canvas) {
         // 优先取本行画笔：标题分段后的次行用缩放后的字号绘制，
         // 不能再按 isTitle 一律取首行标题画笔（测量与绘制必须同源）

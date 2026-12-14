@@ -2,6 +2,8 @@ package io.legado.app.constant
 
 @Suppress("ConstPropertyName")
 object PreferKey {
+    /** 朗读时高亮「正在读的那一段」。默认开；关掉后与旧行为完全一致。 */
+    const val readAloudHighlight = "readAloudHighlight"
     /** XBS（香色闺阁）实验功能的**运行时总开关**，默认开；关掉后导入与执行都拒绝。 */
     const val xbsExperimental = "xbsExperimental"
     const val language = "language"

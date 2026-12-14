@@ -909,6 +909,16 @@ class ReadView(context: Context, attrs: AttributeSet) :
 
     fun getReadAloudPos(): Pair<Int, TextLine>? = curPage.getReadAloudPos()
 
+    /**
+     * 朗读「已读」底色只改了列的绘制标记，文字内容/排版都没变，
+     * 所以只让三页重绘内容层，不走整章重排。
+     */
+    fun invalidateReadAloudHighlight() {
+        prevPage.invalidateContentView()
+        curPage.invalidateContentView()
+        nextPage.invalidateContentView()
+    }
+
     fun invalidateTextPage() {
         if (!AppConfig.optimizeRender) {
             return

@@ -48,6 +48,17 @@ interface TextBaseColumn : BaseColumn {
     var isCurrentSearchResult: Boolean
 
     /**
+     * 朗读中「已读进度」底色标记（T11）。
+     *
+     * 只影响绘制，不写数据库、不改用户 HighlightRule：排版期按章内字符偏移打一次、
+     * 运行期按同一偏移重新打，重排版后映射重算，所以不会错位。
+     * 默认空实现，图片/气泡等非文字列天然不参与。
+     */
+    var isReadAloud: Boolean
+        get() = false
+        set(_) = Unit
+
+    /**
      * 变细擦除时"字后面实际的颜色"：高亮色块与当前搜索命中块都画在文字之前，有块色就用块色
      * （可能带透明度，由擦除方先与页面背景合成）。
      * 背景图片的均色不可知，其余场景（纯色页/背景图页/朗读着色）字后面就是页面背景，返回 null。
@@ -56,6 +67,7 @@ interface TextBaseColumn : BaseColumn {
         bgImage.isNotEmpty() -> null
         bgColor != null -> bgColor
         isCurrentSearchResult -> ReadBookConfig.currentSearchHitBgColor
+        isReadAloud -> ReadBookConfig.readAloudHighlightBgColor
         else -> null
     }
 }

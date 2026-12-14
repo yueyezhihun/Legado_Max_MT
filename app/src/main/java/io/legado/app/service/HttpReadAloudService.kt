@@ -29,6 +29,7 @@ import com.script.ScriptException
 import io.legado.app.R
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.AppPattern
+import io.legado.app.constant.EventBus
 import io.legado.app.data.entities.HttpTTS
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.config.AppConfig
@@ -38,10 +39,13 @@ import io.legado.app.help.http.okHttpClient
 import io.legado.app.model.ReadAloud
 import io.legado.app.model.ReadBook
 import io.legado.app.model.analyzeRule.AnalyzeUrl
+import io.legado.app.model.tts.ReadAloudHighlight
+import io.legado.app.model.tts.TtsCharProgress
 import io.legado.app.ui.book.read.page.entities.TextChapter
 import io.legado.app.utils.FileUtils
 import io.legado.app.utils.MD5Utils
 import io.legado.app.utils.jsonPath
+import io.legado.app.utils.postEvent
 import io.legado.app.utils.printOnDebug
 import io.legado.app.utils.servicePendingIntent
 import io.legado.app.utils.toastOnUi
@@ -52,6 +56,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
@@ -137,6 +142,8 @@ class HttpReadAloudService : BaseReadAloudService(),
     }
 
     private fun updateNextPos() {
+        // 段切换先清旧高亮：新段落开始前不残留上一段的「已读」底色（随后 upPlayPos 会重发新区间）
+        ReadAloudHighlight.clear()
         readAloudNumber += contentList[nowSpeak].length + 1 - paragraphStartPos
         paragraphStartPos = 0
         if (nowSpeak < contentList.lastIndex) {
@@ -511,29 +518,52 @@ class HttpReadAloudService : BaseReadAloudService(),
         }
     }
 
+    /**
+     * 跟随真实播放位置刷新朗读进度与逐字高亮（T11）。
+     *
+     * 旧实现用 `duration / 段长` 估出「每字延时」，再在协程里逐字 `delay` 开环推进：
+     * 缓冲、变速、音频里的实际停顿都会让它和播放位置脱节，而且每个字都要算一次进度。
+     * 现在改为每 [CHAR_HIGHLIGHT_REFRESH_MS] 读一次 ExoPlayer 的 `currentPosition`，
+     * 用 [TtsCharProgress] 反算段内字符偏移：
+     *
+     * - 刷新按 ≤200ms 节流，不会每帧发事件；
+     * - 位置回退（重播同一段）时按当前 position 重算，高亮跟着回退，不残留之前的尾端；
+     * - `duration <= 0`（流式拿不到总时长）、段文本为空时**不进入逐字模式**，
+     *   继续用 [BaseReadAloudService.publishReadAloudHighlight] 的段级高亮。
+     */
     private fun upPlayPos() {
         playIndexJob?.cancel()
         val textChapter = textChapter ?: return
         playIndexJob = lifecycleScope.launch {
             upTtsProgress(readAloudNumber + 1)
-            if (exoPlayer.duration <= 0) {
-                return@launch
-            }
-            val speakTextLength = contentList[nowSpeak].length
-            if (speakTextLength <= 0) {
-                return@launch
-            }
-            val sleep = exoPlayer.duration / speakTextLength
-            val start = speakTextLength * exoPlayer.currentPosition / exoPlayer.duration
-            for (i in start..contentList[nowSpeak].length) {
+            while (isActive) {
+                delay(CHAR_HIGHLIGHT_REFRESH_MS)
+                if (pause) continue
+                val duration = exoPlayer.duration
+                if (duration <= 0) continue
+                val paragraph = contentList.getOrNull(nowSpeak) ?: continue
+                val speakOffset = paragraphStartPos.coerceIn(0, paragraph.length)
+                // 音频是按「段内起点之后的文本」合成的，进度要按同一份文本折算才对得上
+                val speakText = paragraph.substring(speakOffset)
+                if (speakText.isEmpty()) continue
+                val charOffset = TtsCharProgress.offsetFor(
+                    exoPlayer.currentPosition,
+                    duration,
+                    speakText,
+                )
+                val progress = readAloudNumber + charOffset
+                // 翻页跟随保持旧口径：只有越过下一页起点时才推进 pageIndex
                 if (pageIndex + 1 < textChapter.pageSize
-                    && readAloudNumber + i > textChapter.getReadLength(pageIndex + 1)
+                    && progress > textChapter.getReadLength(pageIndex + 1)
                 ) {
                     pageIndex++
                     ReadBook.moveToNextPage()
-                    upTtsProgress(readAloudNumber + i.toInt())
+                    upTtsProgress(progress)
                 }
-                delay(sleep)
+                // 先收窄成「段首..当前字」，再发高亮事件；顺序不能反，
+                // 否则段级区间会把字级区间盖回去
+                publishReadAloudCharHighlight(charOffset)
+                postEvent(EventBus.TTS_HIGHLIGHT, progress)
             }
         }
     }
@@ -643,6 +673,9 @@ class HttpReadAloudService : BaseReadAloudService(),
 }
 
 private const val TTS_ERROR_BODY_MAX_LENGTH = 200
+
+/** 逐字高亮刷新间隔（毫秒）：≤200ms 节流，既不每帧刷新，也不至于肉眼可见地落后 */
+private const val CHAR_HIGHLIGHT_REFRESH_MS = 150L
 
 /** 判断"响应开头像不像 JSON"时最多读多少字节：够跳过 BOM 与空白，又不会把音频读进内存 */
 private const val JSON_PEEK_LENGTH = 64

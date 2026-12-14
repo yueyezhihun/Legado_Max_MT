@@ -51,6 +51,7 @@ import io.legado.app.help.glide.ImageLoader
 import io.legado.app.lib.permission.Permissions
 import io.legado.app.lib.permission.PermissionsCompat
 import io.legado.app.model.ReadAloud
+import io.legado.app.model.tts.ReadAloudHighlight
 import io.legado.app.model.ReadBook
 import io.legado.app.model.BookCover
 import io.legado.app.model.localBook.LocalBook
@@ -360,6 +361,48 @@ abstract class BaseReadAloudService : BaseService(),
         }
     }
 
+    /**
+     * 把「正在读的那一段」的字符区间发布给排版层（`ReadAloudHighlight`）。
+     *
+     * 只发段级区间，不发段内逐字：逐字是 HTTP TTS 那侧按音频时长插值的事（T11），
+     * 系统 TTS 没有总时长，永远只有段级信息。
+     */
+    private fun publishReadAloudHighlight(progress: Int) {
+        val chapter = textChapter ?: return
+        val url = sessionBook?.bookUrl ?: return
+        val paragraphs = chapter.paragraphs
+        val index = nowSpeak
+        val paragraph = paragraphs.getOrNull(index) ?: return
+        val start = paragraph.chapterPosition
+        val end = start + paragraph.text.length
+        if (start < 0 || end <= start) return
+        // 段落定位与进度对不上（例如刚换章、进度还在上一章）时宁可不画，也不要画错一段
+        if (progress < start - 2 || progress > end + 2) return
+        ReadAloudHighlight.update(url, chapter.chapter.index, start, end)
+    }
+
+    /**
+     * 逐字模式（T11）：把「本段已读到的字」发布给排版层。
+     *
+     * 只有 HTTP TTS 能拿到音频总时长，才可能知道段内进度（见 [HttpReadAloudService]）；
+     * 系统 TTS 没有总时长，永远只走段级。[ReadAloudHighlight] 里只存章内字符偏移，
+     * 端点由「段首 + 当前字」现算，不缓存行号/页号。
+     *
+     * @param charOffset 相对「本段实际送去合成的文本」的已读字符数（含当前字），0..段长
+     */
+    protected fun publishReadAloudCharHighlight(charOffset: Int) {
+        if (!ReadAloudHighlight.enabled()) return
+        val chapter = textChapter ?: return
+        val url = sessionBook?.bookUrl ?: return
+        val paragraph = chapter.paragraphs.getOrNull(nowSpeak) ?: return
+        val start = paragraph.chapterPosition
+        if (start < 0) return
+        val end = (readAloudNumber + charOffset + 1)
+            .coerceIn(start, start + paragraph.text.length)
+        if (end <= start) return
+        ReadAloudHighlight.update(url, chapter.chapter.index, start, end)
+    }
+
     private fun updateSessionProgress(progress: Int) {
         val chapterIndex = textChapter?.chapter?.index ?: sessionBook?.durChapterIndex ?: -1
         sessionBook?.let { book ->
@@ -377,6 +420,7 @@ abstract class BaseReadAloudService : BaseService(),
             lastTtsChapterIndex = -1
         }
         updateActivePreviewText()
+        publishReadAloudHighlight(progress)
         lastTtsProgress = progress
         val now = System.currentTimeMillis()
         val shouldDispatch = chapterIndex != lastDispatchTtsChapterIndex ||
@@ -439,6 +483,8 @@ abstract class BaseReadAloudService : BaseService(),
     }
 
     private fun changeChapter(chapterIndex: Int, toLastParagraph: Boolean = false) {
+        // 换章先清旧区间：新章的进度推进前不画高亮，避免旧章偏移在新章上误命中
+        ReadAloudHighlight.clear()
         execute(executeContext = IO) {
             val book = sessionBook ?: return@execute false
             if (chapterIndex !in 0 until sessionChapterSize) {
@@ -558,12 +604,19 @@ abstract class BaseReadAloudService : BaseService(),
                 PreferKey.pauseReadAloudWhilePhoneCalls -> {
                     initPhoneStateListener()
                 }
+
+                // 开关切换后立即让阅读界面重画：开启要补上高亮，关闭要抹掉残留
+                PreferKey.readAloudHighlight -> {
+                    ReadAloudHighlight.clear()
+                    postEvent(EventBus.TTS_HIGHLIGHT, 0)
+                }
             }
         }
     }
 
     override fun onDestroy() {
         super.onDestroy()
+        ReadAloudHighlight.clear()
         preloadNextTextChapterJob?.cancel()
         if (useWakeLock) {
             wakeLock.release()
@@ -626,6 +679,7 @@ abstract class BaseReadAloudService : BaseService(),
 
     private fun stopReadAloud() {
         pause = true
+        ReadAloudHighlight.clear()
         needResumeOnAudioFocusGain = false
         needResumeOnCallStateIdle = false
         lastTtsProgress = 0
@@ -639,6 +693,8 @@ abstract class BaseReadAloudService : BaseService(),
     }
 
     private fun newReadAloud(play: Boolean, pageIndex: Int, startPos: Int) {
+        // 新会话开始前先清掉上一本书/上一段的区间，避免起播瞬间画在旧位置上
+        ReadAloudHighlight.clear()
         execute(executeContext = IO) {
             captureSessionFromForeground()
             textChapter = ReadBook.curTextChapter ?: textChapter
@@ -673,6 +729,8 @@ abstract class BaseReadAloudService : BaseService(),
             wifiLock?.release()
         }
         pause = true
+        // 暂停即清掉高亮：恢复朗读时由下一次进度推进重新发布（区间只存偏移，恢复不会错位）
+        ReadAloudHighlight.clear()
         if (abandonFocus) {
             abandonFocus()
         }

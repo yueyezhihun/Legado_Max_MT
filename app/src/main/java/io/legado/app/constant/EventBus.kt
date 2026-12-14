@@ -43,6 +43,7 @@ object EventBus {
     // ── 朗读 / TTS ──
     const val ALOUD_STATE = "aloud_state"                   // 朗读状态变�?
     const val TTS_PROGRESS = "ttsStart"                     // TTS 朗读进度
+    const val TTS_HIGHLIGHT = "ttsHighlight"                // 逐字朗读高亮刷新（仅在线朗读有音频时长时）
     const val READ_ALOUD_DS = "readAloudDs"                 // 朗读数据源变�?
     const val READ_ALOUD_PLAY = "readAloudPlay"             // 朗读播放控制指令
     const val SHOW_READ_MENU = "showReadMenu"               // ��ʾ���Ĳ˵�

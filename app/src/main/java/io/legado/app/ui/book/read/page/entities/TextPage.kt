@@ -16,6 +16,7 @@ import io.legado.app.ui.book.read.page.entities.TextChapter.Companion.emptyTextC
 import io.legado.app.ui.book.read.page.entities.column.TextBaseColumn
 import io.legado.app.ui.book.read.page.entities.column.TextColumn
 import io.legado.app.ui.book.read.page.provider.ChapterProvider
+import io.legado.app.model.tts.ReadAloudHighlight
 import io.legado.app.utils.canvasrecorder.CanvasRecorderFactory
 import io.legado.app.utils.canvasrecorder.recordIfNeeded
 import io.legado.app.utils.dpToPx
@@ -61,6 +62,8 @@ data class TextPage(
     var paddingTop = ChapterProvider.paddingTop
     var isCompleted = false
     var hasReadAloudSpan = false
+    /** 本页是否有「朗读已读」底色的列；false 时清理/刷新可以整页跳过 */
+    var hasReadAloudColumn = false
     var hasAnimatedContent = false
     var isResumed = false
 
@@ -93,6 +96,9 @@ data class TextPage(
         line.textPage = this
         if (line.hasAnimatedColumn) {
             hasAnimatedContent = true
+        }
+        if (line.hasReadAloudColumn) {
+            hasReadAloudColumn = true
         }
         textLines.add(line)
     }
@@ -266,6 +272,56 @@ data class TextPage(
             }
             lineStart += lineLength
         }
+    }
+
+    /**
+     * 按章内字符区间给本页「朗读中·已读」的列打底色标记（T11 运行期通道）。
+     *
+     * 映射全部现算：行的章内偏移取 [TextLine.chapterPosition]，列→字符按
+     * [TextBaseColumn.charData] 的长度累加。**不缓存任何页号/行号/像素**，
+     * 所以字体、字号、行距改动引发整章重排后，下一次调用会重新映射到同一段字上。
+     *
+     * 只改列标记（纯绘制状态），不写数据库、不改用户高亮规则。
+     *
+     * @param range 章内字符区间（含首不含尾）；`null` 表示清空本页标记
+     * @return 是否有列标记发生变化（调用方据此决定是否重绘）
+     */
+    fun applyReadAloudHighlight(range: IntRange?): Boolean {
+        if (textLines.isEmpty()) {
+            val cleared = hasReadAloudColumn
+            hasReadAloudColumn = false
+            return cleared
+        }
+        val pageStart = chapterPosition
+        val pageEnd = pageStart + text.length
+        val visible = ReadAloudHighlight.intersects(range, pageStart, pageEnd)
+        if (!visible && !hasReadAloudColumn) return false
+        val first = if (visible) range!!.first else Int.MAX_VALUE
+        val last = if (visible) range!!.last else Int.MIN_VALUE
+        var changed = false
+        var marked = false
+        for (line in textLines) {
+            var offset = line.chapterPosition
+            for (column in line.columns) {
+                val textColumn = column as? TextBaseColumn
+                if (textColumn == null) {
+                    // 图片/气泡等非文字列在行文本里占一个占位字符
+                    offset += 1
+                    continue
+                }
+                val length = textColumn.charData.length
+                val hit = visible && length > 0 && textColumn.charData.isNotBlank() &&
+                    offset + length > first && offset <= last
+                if (textColumn.isReadAloud != hit) {
+                    textColumn.isReadAloud = hit
+                    changed = true
+                }
+                if (hit) marked = true
+                offset += length
+            }
+        }
+        hasReadAloudColumn = marked
+        return changed
     }
 
     /**

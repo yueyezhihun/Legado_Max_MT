@@ -68,6 +68,13 @@ object ReadBookConfig {
      */
     val currentSearchHitBgColor: Int
         get() = (0x33 shl 24) or (textAccentColor and 0x00FFFFFF)
+
+    /**
+     * 朗读「已读」底色：强调色的低透明度版本。
+     * 和搜索命中底色分开定义，两者可能同屏出现（边听边搜），亮度要能区分。
+     */
+    val readAloudHighlightBgColor: Int
+        get() = (0x38 shl 24) or (textAccentColor and 0x00FFFFFF)
     var isNineBgImg = false
 
     init {
