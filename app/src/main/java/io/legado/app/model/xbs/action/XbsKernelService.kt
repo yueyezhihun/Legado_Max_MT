@@ -75,9 +75,10 @@ class XbsKernelService(
             pageIndex = page,
         )
         return try {
-            val doc = fetchDocument(section, params, report, STAGE_SEARCH)
+            val fetched = fetchDocument(section, params, report, STAGE_SEARCH)
+            val parseParams = params.withResponseUrl(fetched.responseUrl)
             XbsSearchResult(
-                items = parseList(doc, section, params, report, STAGE_SEARCH),
+                items = parseList(fetched.doc, section, parseParams, report, STAGE_SEARCH),
                 report = report.collectFallback(),
             )
         } catch (e: XbsJsFallbackRequiredException) {
@@ -132,9 +133,10 @@ class XbsKernelService(
             filtersJson = filtersJsonOf(filters),
         )
         return try {
-            val doc = fetchDocument(section, params, report, STAGE_WORLD)
+            val fetched = fetchDocument(section, params, report, STAGE_WORLD)
+            val parseParams = params.withResponseUrl(fetched.responseUrl)
             XbsSearchResult(
-                items = parseList(doc, section, params, report, STAGE_WORLD),
+                items = parseList(fetched.doc, section, parseParams, report, STAGE_WORLD),
                 report = report.collectFallback(),
             )
         } catch (e: XbsJsFallbackRequiredException) {
@@ -159,12 +161,13 @@ class XbsKernelService(
             bookJson = bookJsonOf(book),
         )
         return try {
-            val doc = fetchDocument(section, params, report, STAGE_DETAIL)
+            val fetched = fetchDocument(section, params, report, STAGE_DETAIL)
+            val parseParams = params.withResponseUrl(fetched.responseUrl)
             // 详情页的所有字段都在文档根上求值（没有 list 一说）
-            val fields = parseFields(doc, doc, section, params)
+            val fields = parseFields(fetched.doc, fetched.doc, section, parseParams)
             val parsed = applyJsParser(
-                section, params,
-                if (fields.isEmpty()) doc.raw() else fields,
+                section, parseParams,
+                if (fields.isEmpty()) fetched.doc.raw() else fields,
                 report, STAGE_DETAIL,
             )
             XbsDetailResult(
@@ -235,7 +238,7 @@ class XbsKernelService(
                         responseUrl = currentUrl,
                         bookJson = bookJsonOf(book),
                     )
-                    val doc = try {
+                    val fetched = try {
                         fetchDocument(section, params, report, "$STAGE_TOC:$page")
                     } catch (e: XbsActionException) {
                         // 第 1 页失败就是真失败（书源不可用），照旧抛；
@@ -247,7 +250,8 @@ class XbsKernelService(
                         pageItems = emptyList()
                         return@collect ""
                     }
-                    pageItems = parseList(doc, section, params, report, "$STAGE_TOC:$page")
+                    val parseParams = params.withResponseUrl(fetched.responseUrl)
+                    pageItems = parseList(fetched.doc, section, parseParams, report, "$STAGE_TOC:$page")
                         .mapNotNull { toChapterItem(it) }
                     if (pageItems.isEmpty()) {
                         // 空页 = 源已经到底（或这一页被拦了）。再往下翻只会把同样内容再请求一遍，
@@ -256,7 +260,8 @@ class XbsKernelService(
                         return@collect ""
                     }
                     // 空串 = 没有下一页（规则没配 / XPath 落空 / 脚本自己返回空）。
-                    rules.evaluateNextPageUrl(doc, doc, section, params)?.trim().orEmpty()
+                    rules.evaluateNextPageUrl(fetched.doc, fetched.doc, section, parseParams)
+                        ?.trim().orEmpty()
                 },
                 merge = { _, nextPageUrl ->
                     // 本页与上一页完全相同 = 源没真的翻页（地址没换 / XPath 落空），
@@ -323,15 +328,16 @@ class XbsKernelService(
                 bookJson = bookJsonOf(book),
                 chapterVariablesJson = chapterVariablesOf(chapterVariables),
             )
-            val doc = try {
+            val fetched = try {
                 fetchDocument(section, params, report, "$STAGE_CONTENT:$page")
             } catch (e: XbsJsFallbackRequiredException) {
                 report.jsFallbackReason = e.reason
                 break
             }
+            val parseParams = params.withResponseUrl(fetched.responseUrl)
             if (page == 1) {
                 val parsedTitle = rules.evaluateField(
-                    doc, doc, "title", section, params, XbsParsePhase.Parse1,
+                    fetched.doc, fetched.doc, "title", section, parseParams, XbsParsePhase.Parse1,
                 )
                 if (parsedTitle.isNotEmpty()) firstTitle = parsedTitle
             }
@@ -341,19 +347,21 @@ class XbsKernelService(
             val hasJsParser = rules.hasJsParser(section)
             val rawContent = if (hasJsParser) {
                 rules.evaluateField(
-                    doc, doc, XbsNormalRuleKeys.CONTENT, section, params, XbsParsePhase.Parse1,
+                    fetched.doc, fetched.doc, XbsNormalRuleKeys.CONTENT, section, parseParams,
+                    XbsParsePhase.Parse1,
                 )
             } else {
-                rules.evaluateContent(doc, doc, section, params)
+                rules.evaluateContent(fetched.doc, fetched.doc, section, parseParams)
             }
-            val docNext = rules.evaluateNextPageUrl(doc, doc, section, params).orEmpty()
+            val docNext = rules.evaluateNextPageUrl(fetched.doc, fetched.doc, section, parseParams)
+                .orEmpty()
             // parse1：与 iOS 同形 —— 正文动作的 parse1 是「字段字典」，JSParser 从中读 result.content。
             val parse1 = linkedMapOf<String, Any?>(
                 XbsNormalRuleKeys.CONTENT to rawContent,
                 "title" to firstTitle,
                 XbsNormalRuleKeys.NEXT_PAGE_URL to docNext,
             )
-            val after = applyJsParser(section, params, parse1, report, "$STAGE_CONTENT:$page")
+            val after = applyJsParser(section, parseParams, parse1, report, "$STAGE_CONTENT:$page")
             // JSParser 返回字符串 → 直接就是正文（番茄这类清洗型脚本）；
             // 返回字典 → 取里面的 content（键名归一仍在上层映射，这里只取值）。
             bodies.add(contentOf(after, rawContent))
@@ -392,7 +400,7 @@ class XbsKernelService(
         params: XbsJsParams,
         report: XbsRunReport,
         stage: String,
-    ): XbsDocument {
+    ): XbsFetchedDocument {
         val spec = try {
             requestInfo.buildRequestInfo(section, params)
         } catch (e: Exception) {
@@ -415,14 +423,24 @@ class XbsKernelService(
             else -> raw.text.ifEmpty { processed.toString() }
         }
         report.step("$stage:decoded:${text.length}")
-        return runCatching {
+        val doc = runCatching {
             if (spec.responseFormat == XbsResponseFormat.Json) {
                 selectors.parseJson(text) as XbsDocument
             } else {
                 selectors.parseHtml(text)
             }
         }.getOrElse { throw XbsActionException("$stage: 文档解析失败：${it.message}", it) }
+        // **真实响应地址**（跟随重定向后的最终地址）必须一路传给解析规则：源的
+        // `nextPageUrl` 的 `@js:` 分支靠它取页码，给逻辑入口地址会让翻页静默停在第 1 页
+        // （见 [XbsJsParams.withResponseUrl]）。
+        return XbsFetchedDocument(doc, raw.url.ifBlank { spec.url })
     }
+
+    /** 一次抓取的两件产物：解析好的文档，以及**真实请求到的地址**（可能被重定向改写）。 */
+    private class XbsFetchedDocument(
+        val doc: XbsDocument,
+        val responseUrl: String,
+    )
 
     // ── 内部：列表 → 字典列表 ───────────────────────────────────────────
 

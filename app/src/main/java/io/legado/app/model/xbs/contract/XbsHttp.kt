@@ -90,7 +90,29 @@ enum class XbsResponseFormat {
      * 契约最初写成「此时按 HTML 处理」是错的：那会让这条 `@js` 收到一个被解析过的对象，
      * `String(result)` 变成 `[object Object]`。
      */
-    Unknown,
+    Unknown;
+
+    companion object {
+        /**
+         * `responseFormatType` 文本 → 枚举（`SPEC:613-621`）。
+         *
+         * 未配置 / 空串 / 认不出的一律 [Unknown]（只解码成明文），**不要**默认成 [Html]：
+         * 认不出时按 HTML 解析，会让 `@js` 拿到一棵被解析过的树，`String(result)` 变成
+         * `[object Object]` —— `书旗小说㉘` 的正文规则正是这种情况。
+         */
+        fun fromType(raw: String?): XbsResponseFormat {
+            return when (raw?.trim()?.lowercase().orEmpty()) {
+                "html" -> Html
+                "json" -> Json
+                "xml" -> Xml
+                "text", "string" -> Text
+                "base64string", "base64" -> Base64String
+                "data", "bytes" -> Data
+                "filepath" -> FilePath
+                else -> Unknown
+            }
+        }
+    }
 }
 
 /** `cachePolicy` 0/1/2/3。 */

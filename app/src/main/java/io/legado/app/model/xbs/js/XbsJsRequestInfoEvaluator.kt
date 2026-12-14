@@ -5,6 +5,7 @@ import io.legado.app.model.xbs.contract.XbsJsResult
 import io.legado.app.model.xbs.contract.XbsJsRuntime
 import io.legado.app.model.xbs.contract.XbsRequestInfoEvaluator
 import io.legado.app.model.xbs.contract.XbsRequestSpec
+import io.legado.app.model.xbs.contract.XbsResponseFormat
 import io.legado.app.model.xbs.contract.XbsSection
 
 /**
@@ -64,17 +65,22 @@ class XbsJsRequestInfoEvaluator(
             is XbsJsResult.Unsupported ->
                 throw IllegalStateException("requestInfo 需要逃生通道（M2）：${result.reason}")
 
-            is XbsJsResult.Value -> toRequestSpec(result.value, headers)
+            is XbsJsResult.Value -> toRequestSpec(result.value, headers, section)
         }
     }
 
     private fun toRequestSpec(
         value: Any?,
         defaultHeaders: Map<String, String>,
+        section: XbsSection,
     ): XbsRequestSpec {
         // 允许规则只返回 URL 字符串（等价于 {"url": "..."}）
         if (value is String) {
-            return XbsRequestSpec(url = value.requireUrl(), httpHeaders = defaultHeaders)
+            return XbsRequestSpec(
+                url = value.requireUrl(),
+                httpHeaders = defaultHeaders,
+                responseFormat = responseFormatOf(section, null),
+            )
         }
         val map = value as? Map<*, *>
             ?: throw IllegalStateException("requestInfo 必须返回对象或 URL 字符串，实际返回: ${value?.javaClass?.name}")
@@ -92,7 +98,33 @@ class XbsJsRequestInfoEvaluator(
             method = method,
             body = (map[KEY_BODY] as? String)?.takeIf { it.isNotBlank() },
             charset = (map[KEY_CHARSET] as? String)?.takeIf { it.isNotBlank() },
+            responseFormat = responseFormatOf(section, map[KEY_RESPONSE_FORMAT_TYPE]),
+            cacheTimeSeconds = cacheTimeOf(section, map[KEY_CACHE_TIME]),
         )
+    }
+
+    /**
+     * `responseFormatType`：脚本返回值优先，其次动作段配置，最后源根。
+     *
+     * 必须读：番茄这类源的接口是 JSON，而动作段的 `responseFormatType` 有时只在脚本
+     * 返回的对象里给。不读就会拿 HTML 解析器去解 JSON，`JSParser` 拿到包了 `<html>` 的文本，
+     * `JSON.parse` 静默失败 —— 表现就是「脚本跑了、列表 0 条」。
+     */
+    private fun responseFormatOf(section: XbsSection, fromScript: Any?): XbsResponseFormat {
+        val raw = (fromScript as? String)?.takeIf { it.isNotBlank() }
+            ?: section.rule(KEY_RESPONSE_FORMAT_TYPE)?.takeIf { it.isNotBlank() }
+            ?: section.rootRule(KEY_RESPONSE_FORMAT_TYPE)
+        return XbsResponseFormat.fromType(raw)
+    }
+
+    /** `cacheTime`（秒）：脚本返回优先，其次动作段配置。`0` = 不缓存（与原生一致）。 */
+    private fun cacheTimeOf(section: XbsSection, fromScript: Any?): Long {
+        val raw = fromScript ?: section.rule(KEY_CACHE_TIME) ?: section.rootRule(KEY_CACHE_TIME)
+        return when (raw) {
+            is Number -> raw.toLong()
+            is String -> raw.trim().toLongOrNull() ?: 0L
+            else -> 0L
+        }.coerceAtLeast(0L)
     }
 
     private fun String?.requireUrl(): String {
@@ -116,6 +148,8 @@ class XbsJsRequestInfoEvaluator(
         const val KEY_POST = "POST"
         const val KEY_BODY = "body"
         const val KEY_CHARSET = "charset"
+        const val KEY_RESPONSE_FORMAT_TYPE = "responseFormatType"
+        const val KEY_CACHE_TIME = "cacheTime"
     }
 }
 

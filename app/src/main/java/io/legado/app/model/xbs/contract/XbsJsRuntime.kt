@@ -71,7 +71,52 @@ class XbsJsParams(
     val configJson: String,
     val paramsJson: String,
     val result: Any?,
+    /** 组装这份 params 用的原始入参；只为 [withResponseUrl] 能重建。外部直接构造时为 `null`。 */
+    private val snapshot: Snapshot? = null,
 ) {
+
+    /**
+     * 拿到**真实响应地址**之后重建一份 params：`responseUrl` 换成最终地址，其余原样。
+     *
+     * 为什么必须有这一步：源里的 `nextPageUrl` 全是 `XPath||@js:` 双分支，`@js:` 分支靠
+     * `params.responseUrl` 里的页码做「要不要翻页」的判断（语料 3 个源 20+ 处）。
+     * 请求阶段的 `responseUrl` 只能是用户给的逻辑地址（如书的详情页），真实地址是
+     * `requestInfo` 规则算出来的（如 `/xs/123/`、`/chapterlist/456.html`）—— 两者不同时，
+     * 脚本里的正则永远匹配不到页码，翻页直接静默停在第 1 页。
+     *
+     * 直接用外部构造（[snapshot] 为空）的实例无法重建，原样返回。
+     */
+    fun withResponseUrl(responseUrl: String?): XbsJsParams {
+        val base = snapshot ?: return this
+        if (responseUrl.isNullOrBlank() || responseUrl == base.responseUrl) return this
+        return of(
+            configJson = configJson,
+            keyWord = base.keyWord,
+            pageIndex = base.pageIndex,
+            queryInfoJson = base.queryInfoJson,
+            lastResponseJson = base.lastResponseJson,
+            filtersJson = base.filtersJson,
+            filter = base.filter,
+            responseUrl = responseUrl,
+            bookJson = base.bookJson,
+            chapterVariablesJson = base.chapterVariablesJson,
+            result = result,
+        )
+    }
+
+    /** [of] 的入参快照，供 [withResponseUrl] 重建。 */
+    data class Snapshot(
+        val keyWord: String?,
+        val pageIndex: Int?,
+        val queryInfoJson: String?,
+        val lastResponseJson: String?,
+        val filtersJson: String?,
+        val filter: String?,
+        val responseUrl: String?,
+        val bookJson: String?,
+        val chapterVariablesJson: String?,
+    )
+
     companion object {
         /**
          * 按上面的形状组装。
@@ -116,7 +161,22 @@ class XbsJsParams(
                 raw(XbsParamsKeys.CHAPTER_VARIABLES, chapterVariablesJson)
             }
             out.append('}')
-            return XbsJsParams(configJson, out.toString(), result)
+            return XbsJsParams(
+                configJson = configJson,
+                paramsJson = out.toString(),
+                result = result,
+                snapshot = Snapshot(
+                    keyWord = keyWord,
+                    pageIndex = pageIndex,
+                    queryInfoJson = queryInfoJson,
+                    lastResponseJson = lastResponseJson,
+                    filtersJson = filtersJson,
+                    filter = filter,
+                    responseUrl = responseUrl,
+                    bookJson = bookJson,
+                    chapterVariablesJson = chapterVariablesJson,
+                ),
+            )
         }
 
         /** 极简 JSON 字符串转义。契约层不引 Gson（见 [XbsJsRuntime] 的说明），这里只处理标量文本。 */
