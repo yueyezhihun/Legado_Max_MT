@@ -236,13 +236,19 @@ data class TextLine(
         }
 
         // 墨水屏模式下的朗读和搜索下划线
-        if (AppConfig.isEInkMode && (isReadAloud || searchResultColumnCount > 0)) {
-            val underlinePaint = PaintPool.obtain()
-            underlinePaint.set(ChapterProvider.contentPaint)
-            underlinePaint.strokeWidth = einkUnderlineWidth
-            val lineY = height - einkUnderlineWidth
-            canvas.drawLine(lineStart + indentWidth, lineY, lineEnd, lineY, underlinePaint)
-            PaintPool.recycle(underlinePaint)
+        if (AppConfig.isEInkMode) {
+            // 朗读按列（逐字）画下划线，跟着朗读进度走；墨水屏无底色，只靠这段下划线可见
+            if (hasReadAloudColumn) {
+                drawReadAloudEInkUnderlines(canvas)
+            }
+            if (searchResultColumnCount > 0) {
+                val underlinePaint = PaintPool.obtain()
+                underlinePaint.set(ChapterProvider.contentPaint)
+                underlinePaint.strokeWidth = einkUnderlineWidth
+                val lineY = height - einkUnderlineWidth
+                canvas.drawLine(lineStart + indentWidth, lineY, lineEnd, lineY, underlinePaint)
+                PaintPool.recycle(underlinePaint)
+            }
         }
 
         drawStyledUnderlines(canvas)
@@ -287,6 +293,37 @@ data class TextLine(
         paint.color = ReadBookConfig.readAloudHighlightBgColor
         paint.style = Paint.Style.FILL
         canvas.drawRect(startX, bgPaddingTop, endX, height - bgPaddingBottom, paint)
+        PaintPool.recycle(paint)
+    }
+
+    /**
+     * 画墨水屏下的「朗读中·已读」下划线（逐列/逐字）。
+     *
+     * 墨水屏没有底色通道，沿用旧版整行下划线又只能看出「当前段」，
+     * 逐字进度看不出来；这里按 [TextBaseColumn.isReadAloud] 只给命中的列画线，
+     * 连续命中列合并成一段，与底色走同一套偏移判定，进度到哪线画到哪。
+     */
+    private fun drawReadAloudEInkUnderlines(canvas: Canvas) {
+        if (!hasReadAloudColumn) return
+        val paint = PaintPool.obtain()
+        paint.set(ChapterProvider.contentPaint)
+        paint.strokeWidth = einkUnderlineWidth
+        val lineY = height - einkUnderlineWidth
+        var activeStart = -1f
+        var activeEnd = -1f
+        for (column in columns) {
+            val textColumn = column as? TextBaseColumn
+            if (textColumn?.isReadAloud == true) {
+                if (activeStart < 0f) activeStart = textColumn.start
+                activeEnd = textColumn.end
+            } else if (activeStart >= 0f) {
+                canvas.drawLine(activeStart, lineY, activeEnd, lineY, paint)
+                activeStart = -1f
+            }
+        }
+        if (activeStart >= 0f) {
+            canvas.drawLine(activeStart, lineY, activeEnd, lineY, paint)
+        }
         PaintPool.recycle(paint)
     }
 

@@ -1362,7 +1362,7 @@
     <string name="read_aloud_floating_ui">啟用朗讀懸浮窗</string>
     <string name="stream_read_aloud_audio_summary">即边下边播，网络不好时播放会断断续续，仅TTS源有效</string>
     <string name="read_aloud_highlight">朗读时标示文字</string>
-    <string name="read_aloud_highlight_summary">给已朗读的文字加底色并跟随当前句子；电子墨水屏下始终关闭</string>
+    <string name="read_aloud_highlight_summary">給已朗讀的文字加底色並跟隨目前句子；電子墨水螢幕下改為底線顯示</string>
     <string name="pause_read_aloud_while_phone_calls_title">来电期间暂停朗读</string>
     <string name="pause_read_aloud_while_phone_calls_summary">在通话期间暂停朗读，需要读取手机状态权限</string>
     <string name="read_aloud_read_phone_state_permission_rationale">阅读需要读取手机状态实现来电期间暂停朗读功能</string>

@@ -317,7 +317,12 @@ data class TextChapter(
             val page = pages[i]
             val near = range != null && currentPageIndex >= 0 &&
                 i >= currentPageIndex - 1 && i <= currentPageIndex + 1
-            if (!near && !page.hasReadAloudColumn) continue
+            if (!near && !page.hasReadAloudColumn && !page.hasReadAloudSpan) continue
+            if (!near && page.hasReadAloudSpan) {
+                // 旧的整段朗读标志（isReadAloud）也要清，否则墨水屏下会残留下划线和强调色
+                page.removePageAloudSpan()
+                changed = true
+            }
             if (page.applyReadAloudHighlight(if (near) range else null)) {
                 changed = true
             }

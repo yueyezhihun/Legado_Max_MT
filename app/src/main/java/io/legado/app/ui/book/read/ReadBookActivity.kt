@@ -2362,14 +2362,17 @@ class ReadBookActivity :
             if (it == Status.STOP) {
                 readAloudBackPressedOnce = false
             }
-            if (isCurrentBookReadAloudBook() && (it == Status.STOP || it == Status.PAUSE)) {
+            if (it == Status.STOP || it == Status.PAUSE) {
                 ReadBook.curTextChapter?.let { textChapter ->
                     val page = textChapter.getPageByReadPos(ReadBook.durChapterPos)
-                    if (page != null) {
-                        page.removePageAloudSpan()
-                        // 暂停/停止后已经没有「正在读」的位置，已读底色也一并清掉；
-                        // 继续朗读时由新的进度重新映射，避免留着上一次的旧底色
-                        textChapter.clearReadAloudHighlight()
+                    val hadPageSpan = page?.hasReadAloudSpan == true
+                    page?.removePageAloudSpan()
+                    // 暂停/停止后已经没有「正在读」的位置，已读底色也一并清掉；
+                    // 继续朗读时由新的进度重新映射，避免留着上一次的旧底色。
+                    // STOP 时服务先置 isRun=false、清空 activeBookUrl 再发事件，
+                    // 不能再按「当前朗读书」过滤，否则停止后底色会残留到下次进入阅读页
+                    val cleared = textChapter.clearReadAloudHighlight()
+                    if (hadPageSpan || cleared) {
                         readView.invalidateReadAloudHighlight()
                         readView.upContent(resetPageOffset = false)
                     }
@@ -2388,10 +2391,10 @@ class ReadBookActivity :
         observeEvent<Int>(EventBus.TTS_HIGHLIGHT) {
             // 逐字进度（≤150ms 一次）：只改列的绘制标记，绝不触发排版。
             // 只处理当前在朗读的这本书，避免听 A 书时把标记画到正在看的 B 书上。
-            if (isCurrentBookReadAloudBook() && BaseReadAloudService.isPlay()) {
-                if (applyReadAloudHighlightRange()) {
-                    readView.invalidateReadAloudHighlight()
-                }
+            // 不要求 isPlay()：暂停后关闭高亮开关时服务只发这个事件要求清掉残留，
+            // 暂停时 isPlay() 为 false，旧判断会把清除事件挡掉
+            if (isCurrentBookReadAloudBook() && applyReadAloudHighlightRange()) {
+                readView.invalidateReadAloudHighlight()
             }
         }
         observeEvent<Boolean>(PreferKey.keepLight) {

@@ -1627,7 +1627,7 @@
     <string name="stream_read_aloud_audio">Stream Audio Playback</string>
     <string name="stream_read_aloud_audio_summary">Play while downloading, may stutter on poor network, only for TTS sources</string>
     <string name="read_aloud_highlight">Highlight text being read aloud</string>
-    <string name="read_aloud_highlight_summary">Tint the text already read and follow the current sentence while reading aloud; always off on E-Ink screens</string>
+    <string name="read_aloud_highlight_summary">Tint the text already read and follow the current sentence while reading aloud; on E-Ink screens it is shown as an underline</string>
     <string name="read_aloud_floating_ui">Enable Read Aloud Floating Window</string>
     <string name="read_aloud_floating_ui_summary">Default off for old mode: can open read aloud page but no floating window; when enabled, shows floating window</string>
     <string name="pause_read_aloud_while_phone_calls_title">Pause Read Aloud During Calls</string>
