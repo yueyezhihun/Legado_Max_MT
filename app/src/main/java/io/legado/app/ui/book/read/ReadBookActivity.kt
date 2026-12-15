@@ -434,6 +434,11 @@ class ReadBookActivity :
         }
         refreshReadAloudMiniBar()
         if (!BaseReadAloudService.isPlay()) {
+            // 从设置页/后台返回时 LiveEventBus 事件可能漏收（界面不在活跃态不投递），
+            // 按当前偏好与朗读状态重新对一次高亮，避免关闭开关/暂停后残留底色
+            if (applyReadAloudHighlightRange()) {
+                binding.readView.invalidateReadAloudHighlight()
+            }
             ReadBook.markReadStart()
         }
         if (bookChanged) {
